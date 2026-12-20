@@ -1,0 +1,59 @@
+# Apex Legends mount for s&box
+
+An s&box mount that reads Apex Legends' asset files from your own Steam install and makes them usable in s&box: models,
+materials, textures and maps show up in the asset browser under `mount://apex/`, the same way the built-in mounts work.
+
+It ships **no game assets**. Everything is read at runtime from your copy of Apex Legends, and nothing is converted to
+files on disk. It contains no game code. This is a fan project, not affiliated with or endorsed by Electronic Arts or
+Respawn Entertainment; Apex Legends and its assets belong to them.
+
+**Don't redistribute Apex's assets.** The mount is for personal and experimental use with your own copy of the game.
+Don't extract, re-upload or ship Apex models, textures, maps or other content, including in published s&box games.
+
+## How this was made
+
+This started as an exploration project, and it was written with heavy use of AI (Claude, by Anthropic). The person
+publishing it directed the work, tested it in the editor and made the calls on what it should do; most of the code
+itself was written by the AI. File formats were worked out from the game's asset files and from existing open-source
+tools and documentation in the Apex/Titanfall modding community. Treat it accordingly: it works in the cases that
+were tested, and there will be rough edges.
+
+## Requirements
+
+- Apex Legends installed through Steam (app 1172470). Without it, the mount shows as not installed and does nothing.
+- s&box.
+- Memory: the large maps are heavy. Loading one in the editor can take around 20 GB of RAM; small models and props are
+  cheap.
+
+## What it does
+
+- **Models** from the shared paks, legend skins and charms: meshes, LODs, skins (material groups), skeletons and
+  collision. Animations are decoded when a model is loaded.
+- **Materials and textures**: Respawn's specular/gloss materials converted for s&box's standard shader (metalness
+  from the spec map, normal + roughness, ambient occlusion), alpha-tested cut-outs, translucent glass and decals,
+  and two-sided cloth and foliage, following each material's own flags. Textures are uploaded in their own block
+  formats, and decoded on the CPU where a material needs them repacked (BC6H can't be decoded for that yet).
+- **Maps** as scenes (`mount://apex/maps/<map>.scene`): world geometry split into cells, static props, and entities
+  placed as models with their classname, keyvalues and tags (for example `door`) but no behaviour. Doors, ziplines and
+  so on are game code, left to whoever uses the map.
+- **Patches**: paks are read as the game has them, with their newest patch applied.
+
+## What it doesn't do (yet)
+
+- **Audio isn't available.** Apex's sounds are compressed with RAD Audio (Miles 10), and there's no open decoder for
+  it: the only ones are RAD/Epic's own licensed code and the game's. The mount doesn't read or register any sounds.
+- **Unlit effects** (glows, light shafts, particles, holograms) aren't drawn.
+- **World overlay layers** (decals, blend layers and glass lying on map surfaces) are left out by default, because
+  s&box's standard shader can't fade them the way the game does.
+- Foliage colour and some lighting differ from the game.
+
+## Installing for development
+
+Run `install.ps1` to link this folder into s&box's `mounts` folder (`-SboxDir` if s&box isn't in the default Steam
+location), then restart s&box. `uninstall.ps1` removes the link.
+
+## Licence
+
+GPL-3.0-or-later; see [LICENSE](LICENSE). The Oodle decompressor in `Code/Oodle/` is ported from
+[ooz](https://github.com/powzix/ooz) by Powzix (GPL-3.0-or-later), which is why the whole mount is under the GPL. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

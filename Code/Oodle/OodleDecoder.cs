@@ -1,0 +1,417 @@
+// Oodle Leviathan decompressor, ported to safe C# from ooz (https://github.com/powzix/ooz).
+// Copyright (C) 2016, Powzix. Licensed under the GNU General Public License v3 or later.
+// This port keeps ooz's structure and names so it can be checked against kraken.cpp line by line.
+// Only the Leviathan codec (decoder type 12) is ported, because that is what Apex Legends RPaks use.
+
+using System;
+using System.Buffers.Binary;
+using System.Numerics;
+
+namespace ApexMount.Oodle;
+
+/// <summary>
+/// Decompresses an Oodle Leviathan stream. All buffers live in one array so that ooz's pointer arithmetic
+/// becomes index arithmetic: the output (with any prefix the caller wants kept in front), then scratch, then the input.
+/// </summary>
+public sealed partial class OodleDecoder
+{
+	private const int ScratchSize = 0x6C000;
+	private const int Pad = 64;
+	private const int LzTableSize = 376; // sizeof(LeviathanLzTable) in ooz on x64, kept so the scratch limits match.
+
+	/// <summary>Optional diagnostics sink.</summary>
+	public static Action<string> Trace;
+
+	/// <summary>Size of the independently compressed blocks the stream is made of, or 0 for one continuous stream.</summary>
+	public static int BlockSize = 0x1000000;
+
+	private readonly byte[] m;
+	private readonly int scratchBase, scratchEnd;
+	private readonly int[] offsStream = new int[0x20000];
+	private readonly int[] lenStream = new int[0x20000];
+
+	private OodleDecoder( byte[] memory, int scratchBase )
+	{
+		m = memory;
+		this.scratchBase = scratchBase;
+		scratchEnd = scratchBase + ScratchSize;
+	}
+
+	/// <summary>
+	/// Decompresses <paramref name="srcLength"/> bytes of <paramref name="source"/> starting at <paramref name="srcOffset"/>.
+	/// The result holds the first <paramref name="prefixLength"/> bytes of <paramref name="source"/> unchanged, then the
+	/// <paramref name="dstLength"/> decompressed bytes, then some padding.
+	/// </summary>
+	public static byte[] Decompress( byte[] source, int prefixLength, int srcOffset, int srcLength, long dstLength )
+	{
+		if ( dstLength < 0 || prefixLength + dstLength + Pad + ScratchSize + Pad + srcLength + Pad > Array.MaxLength )
+			throw new NotSupportedException( $"Oodle stream too large ({dstLength} bytes)." );
+
+		var dstBase = prefixLength;
+		var scratchBase = Align16( dstBase + (int)dstLength + Pad );
+		var srcBase = Align16( scratchBase + ScratchSize + Pad );
+		var memory = new byte[srcBase + srcLength + Pad];
+		Array.Copy( source, 0, memory, 0, prefixLength );
+		Array.Copy( source, srcOffset, memory, srcBase, srcLength );
+
+		var decoder = new OodleDecoder( memory, scratchBase );
+		var written = decoder.DecompressAll( srcBase, srcLength, dstBase, (int)dstLength );
+		if ( written != dstLength )
+			throw new InvalidOperationException( $"Oodle: decompressed {written} of {dstLength} bytes." );
+		return memory;
+	}
+
+	private static int Align16( int x ) => (x + 15) & ~15;
+
+	// ---------------------------------------------------------------- memory helpers
+
+	private uint U16( int p ) => BinaryPrimitives.ReadUInt16LittleEndian( m.AsSpan( p, 2 ) );
+	private uint U32( int p ) => BinaryPrimitives.ReadUInt32LittleEndian( m.AsSpan( p, 4 ) );
+	private uint U32BE( int p ) => BinaryPrimitives.ReadUInt32BigEndian( m.AsSpan( p, 4 ) );
+	private ulong U64( int p ) => BinaryPrimitives.ReadUInt64LittleEndian( m.AsSpan( p, 8 ) );
+	private void W64( int p, ulong v ) => BinaryPrimitives.WriteUInt64LittleEndian( m.AsSpan( p, 8 ), v );
+
+	/// <summary>COPY_64: an 8 byte load followed by an 8 byte store, so overlapping copies behave as in ooz.</summary>
+	private void Copy64( int d, int s ) => W64( d, U64( s ) );
+
+	/// <summary>COPY_64_ADD: bytewise d = s + t over 8 bytes, both loaded before the store.</summary>
+	private void Copy64Add( int d, int s, int t ) => W64( d, AddBytes( U64( s ), U64( t ) ) );
+
+	private static ulong AddBytes( ulong a, ulong b )
+	{
+		const ulong H = 0x8080808080808080UL;
+		return ((a & ~H) + (b & ~H)) ^ ((a ^ b) & H);
+	}
+
+	private void Memmove( int d, int s, int n ) => Buffer.BlockCopy( m, s, m, d, n );
+	private void Memset( int d, byte v, int n ) => m.AsSpan( d, n ).Fill( v );
+
+	private static uint Bsr( uint x ) => (uint)(31 - BitOperations.LeadingZeroCount( x ));
+	private static uint Bsf( uint x ) => (uint)BitOperations.TrailingZeroCount( x );
+	private static int CountLeadingZeros( uint x ) => BitOperations.LeadingZeroCount( x );
+
+	// ---------------------------------------------------------------- bit readers
+
+	private struct BitReader
+	{
+		public int P, PEnd;
+		public uint Bits;
+		public int BitPos;
+	}
+
+	private void Refill( ref BitReader b )
+	{
+		while ( b.BitPos > 0 )
+		{
+			b.Bits |= (uint)(b.P < b.PEnd ? m[b.P] : 0) << b.BitPos;
+			b.BitPos -= 8;
+			b.P++;
+		}
+	}
+
+	private void RefillBackwards( ref BitReader b )
+	{
+		while ( b.BitPos > 0 )
+		{
+			b.P--;
+			b.Bits |= (uint)(b.P >= b.PEnd ? m[b.P] : 0) << b.BitPos;
+			b.BitPos -= 8;
+		}
+	}
+
+	private int ReadBit( ref BitReader b )
+	{
+		Refill( ref b );
+		return ReadBitNoRefill( ref b );
+	}
+
+	private static int ReadBitNoRefill( ref BitReader b )
+	{
+		var r = (int)(b.Bits >> 31);
+		b.Bits <<= 1;
+		b.BitPos += 1;
+		return r;
+	}
+
+	private static int ReadBitsNoRefill( ref BitReader b, int n )
+	{
+		var r = (int)(b.Bits >> (32 - n));
+		b.Bits <<= n;
+		b.BitPos += n;
+		return r;
+	}
+
+	private static int ReadBitsNoRefillZero( ref BitReader b, int n )
+	{
+		var r = (int)(b.Bits >> 1 >> (31 - n));
+		b.Bits <<= n;
+		b.BitPos += n;
+		return r;
+	}
+
+	private uint ReadMoreThan24Bits( ref BitReader b, int n )
+	{
+		uint rv;
+		if ( n <= 24 )
+		{
+			rv = (uint)ReadBitsNoRefillZero( ref b, n );
+		}
+		else
+		{
+			rv = (uint)ReadBitsNoRefill( ref b, 24 ) << (n - 24);
+			Refill( ref b );
+			rv += (uint)ReadBitsNoRefill( ref b, n - 24 );
+		}
+		Refill( ref b );
+		return rv;
+	}
+
+	private uint ReadMoreThan24BitsB( ref BitReader b, int n )
+	{
+		uint rv;
+		if ( n <= 24 )
+		{
+			rv = (uint)ReadBitsNoRefillZero( ref b, n );
+		}
+		else
+		{
+			rv = (uint)ReadBitsNoRefill( ref b, 24 ) << (n - 24);
+			RefillBackwards( ref b );
+			rv += (uint)ReadBitsNoRefill( ref b, n - 24 );
+		}
+		RefillBackwards( ref b );
+		return rv;
+	}
+
+	private uint ReadDistance( ref BitReader b, uint v, bool backwards )
+	{
+		uint w, msk, n, rv;
+		if ( v < 0xF0 )
+		{
+			n = (v >> 4) + 4;
+			w = BitOperations.RotateLeft( b.Bits | 1, (int)n );
+			b.BitPos += (int)n;
+			msk = (2u << (int)n) - 1;
+			b.Bits = w & ~msk;
+			rv = ((w & msk) << 4) + (v & 0xF) - 248;
+		}
+		else
+		{
+			n = v - 0xF0 + 4;
+			w = BitOperations.RotateLeft( b.Bits | 1, (int)n );
+			b.BitPos += (int)n;
+			msk = (2u << (int)n) - 1;
+			b.Bits = w & ~msk;
+			rv = 8322816 + ((w & msk) << 12);
+			if ( backwards ) RefillBackwards( ref b ); else Refill( ref b );
+			rv += b.Bits >> 20;
+			b.BitPos += 12;
+			b.Bits <<= 12;
+		}
+		if ( backwards ) RefillBackwards( ref b ); else Refill( ref b );
+		return rv;
+	}
+
+	private bool ReadLength( ref BitReader b, out uint v, bool backwards )
+	{
+		v = 0;
+		var n = CountLeadingZeros( b.Bits );
+		if ( n > 12 )
+			return false;
+		b.BitPos += n;
+		b.Bits <<= n;
+		if ( backwards ) RefillBackwards( ref b ); else Refill( ref b );
+		n += 7;
+		b.BitPos += n;
+		v = (b.Bits >> (32 - n)) - 64;
+		b.Bits <<= n;
+		if ( backwards ) RefillBackwards( ref b ); else Refill( ref b );
+		return true;
+	}
+
+	// ---------------------------------------------------------------- stream headers
+
+	private struct Header
+	{
+		public int DecoderType;
+		public bool RestartDecoder, Uncompressed, UseChecksums;
+	}
+
+	private struct QuantumHeader
+	{
+		public uint CompressedSize, Checksum, WholeMatchDistance;
+		public byte Flag1, Flag2;
+	}
+
+	private int ParseHeader( ref Header hdr, int p )
+	{
+		int b = m[p];
+		if ( (b & 0xF) == 0xC )
+		{
+			if ( ((b >> 4) & 3) != 0 ) return -1;
+			hdr.RestartDecoder = ((b >> 7) & 1) != 0;
+			hdr.Uncompressed = ((b >> 6) & 1) != 0;
+			b = m[p + 1];
+			hdr.DecoderType = b & 0x7F;
+			hdr.UseChecksums = (b >> 7) != 0;
+			if ( hdr.DecoderType != 6 && hdr.DecoderType != 10 && hdr.DecoderType != 5 && hdr.DecoderType != 11 && hdr.DecoderType != 12 )
+				return -1;
+			return p + 2;
+		}
+		return -1;
+	}
+
+	private int ParseQuantumHeader( ref QuantumHeader hdr, int p, bool useChecksum )
+	{
+		var v = (uint)((m[p] << 16) | (m[p + 1] << 8) | m[p + 2]);
+		var size = v & 0x3FFFF;
+		if ( size != 0x3ffff )
+		{
+			hdr.CompressedSize = size + 1;
+			hdr.Flag1 = (byte)((v >> 18) & 1);
+			hdr.Flag2 = (byte)((v >> 19) & 1);
+			if ( useChecksum )
+			{
+				hdr.Checksum = (uint)((m[p + 3] << 16) | (m[p + 4] << 8) | m[p + 5]);
+				return p + 6;
+			}
+			return p + 3;
+		}
+		v >>= 18;
+		if ( v == 1 )
+		{
+			// memset
+			hdr.Checksum = m[p + 3];
+			hdr.CompressedSize = 0;
+			hdr.WholeMatchDistance = 0;
+			return p + 4;
+		}
+		return -1;
+	}
+
+	// ---------------------------------------------------------------- top level
+
+	private int DecompressAll( int src, int srcLen, int dst, int dstLen )
+	{
+		var hdr = new Header();
+		var offset = 0;
+		while ( dstLen != 0 )
+		{
+			// Apex compresses its paks as independent blocks: every BlockSize bytes the window starts over.
+			var blockStart = BlockSize > 0 ? offset - offset % BlockSize : 0;
+			var blockLeft = BlockSize > 0 ? Math.Min( dstLen, BlockSize - (offset - blockStart) ) : dstLen;
+			if ( !DecodeStep( ref hdr, dst + blockStart, offset - blockStart, blockLeft, src, srcLen, out var srcUsed, out var dstUsed ) )
+			{
+				Trace?.Invoke( $"DecodeStep failed at dst offset {offset:X}, decoder {hdr.DecoderType}" );
+				return -1;
+			}
+			if ( srcUsed == 0 )
+				return -1;
+			src += srcUsed;
+			srcLen -= srcUsed;
+			dstLen -= dstUsed;
+			offset += dstUsed;
+		}
+		if ( srcLen != 0 )
+			return -1;
+		return offset;
+	}
+
+	private bool DecodeStep( ref Header hdr, int dstStart, int offset, int dstBytesLeftIn, int src, int srcBytesLeft, out int srcUsed, out int dstUsed )
+	{
+		var srcIn = src;
+		var srcEnd = src + srcBytesLeft;
+		var qhdr = new QuantumHeader();
+		srcUsed = dstUsed = 0;
+
+		if ( (offset & 0x3FFFF) == 0 )
+		{
+			src = ParseHeader( ref hdr, src );
+			if ( src < 0 )
+				return false;
+		}
+
+		var isKrakenDecoder = hdr.DecoderType == 6 || hdr.DecoderType == 10 || hdr.DecoderType == 12;
+		var dstBytesLeft = Math.Min( isKrakenDecoder ? 0x40000 : 0x4000, dstBytesLeftIn );
+
+		if ( hdr.Uncompressed )
+		{
+			if ( srcEnd - src < dstBytesLeft )
+				return true;
+			Memmove( dstStart + offset, src, dstBytesLeft );
+			srcUsed = (src - srcIn) + dstBytesLeft;
+			dstUsed = dstBytesLeft;
+			return true;
+		}
+
+		if ( !isKrakenDecoder )
+			throw new NotSupportedException( $"Oodle decoder type {hdr.DecoderType} is not supported (only Leviathan)." );
+
+		src = ParseQuantumHeader( ref qhdr, src, hdr.UseChecksums );
+		if ( src < 0 || src > srcEnd )
+			return false;
+
+		if ( (uint)(srcEnd - src) < qhdr.CompressedSize )
+			return true;
+
+		if ( qhdr.CompressedSize > (uint)dstBytesLeft )
+			return false;
+
+		if ( qhdr.CompressedSize == 0 )
+		{
+			if ( qhdr.WholeMatchDistance != 0 )
+			{
+				if ( qhdr.WholeMatchDistance > (uint)offset )
+					return false;
+				CopyWholeMatch( dstStart + offset, (int)qhdr.WholeMatchDistance, dstBytesLeft );
+			}
+			else
+			{
+				Memset( dstStart + offset, (byte)qhdr.Checksum, dstBytesLeft );
+			}
+			srcUsed = src - srcIn;
+			dstUsed = dstBytesLeft;
+			return true;
+		}
+
+		// ooz does not implement the checksum either; it is skipped.
+
+		if ( qhdr.CompressedSize == dstBytesLeft )
+		{
+			Memmove( dstStart + offset, src, dstBytesLeft );
+			srcUsed = (src - srcIn) + dstBytesLeft;
+			dstUsed = dstBytesLeft;
+			return true;
+		}
+
+		int n;
+		if ( hdr.DecoderType == 12 )
+			n = Leviathan_DecodeQuantum( dstStart + offset, dstStart + offset + dstBytesLeft, dstStart, src, src + (int)qhdr.CompressedSize, scratchBase, scratchEnd );
+		else if ( hdr.DecoderType == 6 )
+			n = Kraken_DecodeQuantum( dstStart + offset, dstStart + offset + dstBytesLeft, dstStart, src, src + (int)qhdr.CompressedSize, scratchBase, scratchEnd );
+		else if ( hdr.DecoderType == 10 )
+			n = Mermaid_DecodeQuantum( dstStart + offset, dstStart + offset + dstBytesLeft, dstStart, src, src + (int)qhdr.CompressedSize, scratchBase, scratchEnd );
+		else
+			throw new NotSupportedException( $"Oodle decoder type {hdr.DecoderType} is not supported (only Leviathan)." );
+
+		if ( n != qhdr.CompressedSize )
+			return false;
+
+		srcUsed = (src - srcIn) + n;
+		dstUsed = dstBytesLeft;
+		return true;
+	}
+
+	private void CopyWholeMatch( int dst, int offset, int length )
+	{
+		var i = 0;
+		var src = dst - offset;
+		if ( offset >= 8 )
+		{
+			for ( ; i + 8 <= length; i += 8 )
+				Copy64( dst + i, src + i );
+		}
+		for ( ; i < length; i++ )
+			m[dst + i] = m[src + i];
+	}
+}
