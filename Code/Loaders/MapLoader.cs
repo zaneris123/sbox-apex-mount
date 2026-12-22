@@ -10,7 +10,7 @@ namespace ApexMount;
 /// <see cref="ModelRenderer"/> + <see cref="ModelCollider"/> objects sharing one <see cref="Model"/> per prop model, the
 /// sun and sky from light_environment, and spawn points. The pak is opened only here, when the map is loaded.
 /// </summary>
-internal sealed class MapLoader : SceneLoader<GameMount>
+internal sealed partial class MapLoader : SceneLoader<GameMount>
 {
 	public MapLoader( string pakName, string requestedName = null, bool redirect = false )
 	{
@@ -49,6 +49,9 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 	/// the renderer and physics can cull parts of a 50,000 unit map. 0 builds a single world model, as RespawnMapLoader does.
 	/// </summary>
 	public static float WorldCellSize { get; set; } = 8192;
+
+	/// <summary>Whether the map scenes' navmeshes generate jump and drop links (the engine's default for mount scenes).</summary>
+	public static bool GenerateNavMeshLinks { get; set; }
 
 	/// <summary>What a world mesh is drawn with when its material can't be resolved.</summary>
 	const string FallbackMaterial = "materials/dev/reflectivity_50.vmat";
@@ -108,6 +111,13 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 			Log.Warning( $"{RequestedName} isn't installed (Apex has updated it); loading {MapName}, the installed version, instead." );
 		_models.Clear();
 		LoadStats.Reset();
+
+		// The engine gives every mount scene a navmesh with jump and drop links. A battle royale map makes tens of
+		// thousands of links, whose editor gizmos stall the scene view, so the links are left off: the navmesh itself
+		// stays, and its GenerateLinks setting turns them back on.
+		if ( Game.ActiveScene is { } scene )
+			scene.NavMesh.GenerateLinks = GenerateNavMeshLinks;
+
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var pak = Host.GetPak( PakName );
 		var asset = MapSource.FindMapAsset( pak ) ?? throw new InvalidDataException( $"{PakName} has no rmap asset." );
@@ -150,6 +160,7 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 
 		var entityStart = timer.Elapsed.TotalSeconds;
 		BuildEntities( map, world, models );
+		BuildEnvironment( map, map.Bsp, world );
 		var entitySeconds = timer.Elapsed.TotalSeconds - entityStart;
 		Log.Info( $"{MapName}: built in {timer.Elapsed.TotalSeconds:0.0}s (read + prefetch {readSeconds:0.0}s, prefetch {prefetchSeconds:0.0}s, world {worldSeconds:0.0}s, "
 			+ $"{propCount} static props of {models.Count(m => m.Value is not null)} models {propSeconds:0.0}s). Props: {PropTimes}, entities {entitySeconds:0.0}s. Stages: {LoadStats.Report()}. Cache: {Host.CacheReport()}" );
@@ -174,16 +185,29 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 		if ( meshes is null || meshes.Count == 0 )
 			return;
 
-		// Resolve each material once, here on the loading thread (Material.Load may build the material from the pak).
+		// Resolve each material once, here on the loading thread (Material.Load may build the material from the pak), and
+		// its lightmapped variant once per page. Each mesh's batch key is its material's, with the page only where the page
+		// has a material of its own.
 		var materials = new Dictionary<string, Material>();
+		var batchKeys = new string[meshes.Count];
+		var bsp = map.Bsp;
 		using ( LoadStats.Measure( "world materials" ) )
 		{
-			foreach ( var mesh in meshes )
+			for ( var m = 0; m < meshes.Count; m++ )
 			{
+				var mesh = meshes[m];
 				var key = MaterialKey( mesh );
-				if ( materials.ContainsKey( key ) )
+				if ( !materials.TryGetValue( key, out var material ) )
+					materials[key] = material = ResolveMaterial( Host, mesh.MaterialName, mesh.MaterialGuid ) ?? Material.Load( FallbackMaterial );
+				batchKeys[m] = key;
+				if ( bsp is null || mesh.LightmapPage < 0 || !mesh.Visible )
 					continue;
-				materials[key] = ResolveMaterial( Host, mesh.MaterialName, mesh.MaterialGuid ) ?? Material.Load( FallbackMaterial );
+				var pageKey = $"{key}@{mesh.LightmapPage}";
+				// MapLoader.Environment.cs: the material lit by that page, or the material itself when it makes no variant
+				if ( !materials.TryGetValue( pageKey, out var lit ) )
+					materials[pageKey] = lit = LightmapMaterial( bsp, material, mesh.LightmapPage ) ?? material;
+				if ( !ReferenceEquals( lit, material ) )
+					batchKeys[m] = pageKey;
 			}
 		}
 
@@ -194,7 +218,7 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 			var mesh = meshes[m];
 			if ( mesh.Positions is not { Length: > 0 } || mesh.Indices is not { Length: >= 3 } || (!mesh.Visible && !mesh.Solid) )
 				continue;
-			if ( mesh.Overlay && !DrawOverlays )
+			if ( mesh.Faded && !DrawFadedOverlays )
 				continue;
 			var cellKey = (0, 0);
 			if ( WorldCellSize > 0 )
@@ -211,7 +235,7 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 		// their faces). Only the GPU buffers and models below are created on it.
 		var cellList = cells.ToArray();
 		using ( LoadStats.Measure( "world cells (wall)" ) )
-			Sandbox.Utility.Parallel.For( 0, cellList.Length, i => BuildCell( meshes, cellList[i].Value ) );
+			Sandbox.Utility.Parallel.For( 0, cellList.Length, i => BuildCell( meshes, batchKeys, cellList[i].Value ) );
 		using var gpu = LoadStats.Measure( "world models" );
 
 		var geometry = new GameObject( true, "world" ) { Parent = world, IsStatic = true };
@@ -252,20 +276,25 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 
 	/// <summary>
 	/// How far an overlay (map mesh flag 0x10: decals, glass, blend layers) is lifted off the surface it lies on, along its
-	/// normals. Overlays share their surface's plane exactly; Respawn draws them after it with a depth bias, and without
-	/// one the two fight over every pixel. They're drawn solid with their own material: Respawn fades blend layers by
-	/// vertex alpha, which complex.shader can't (its opacity is the draw's tint), so a blend layer covers its whole mesh.
+	/// normals. Overlays share their surface's plane exactly; Respawn draws them after it with a depth bias, which their
+	/// materials carry (the decal raster state, F_R2DECAL), so by default they aren't moved.
 	/// </summary>
-	internal static float OverlayLift { get; set; } = 0.1f;
+	internal static float OverlayLift { get; set; }
 
 	/// <summary>
-	/// Whether overlays are drawn at all. Off: the surfaces beneath show as they are (plain floors rather than a blend layer
-	/// covering its whole patch), and decals and world glass are left out.
+	/// Whether overlays that fade by vertex alpha are drawn (blend layers, drips, bolt decals). The vertices carry their
+	/// colour and apex_model.shader fades blended materials by its alpha, so they fade into the surface beneath as in the
+	/// game; off, they're left out and the surfaces beneath show as they are. Overlays with full vertex alpha (glass, signs,
+	/// painted decals, stains) are drawn either way.
 	/// </summary>
-	internal static bool DrawOverlays { get; set; }
+	internal static bool DrawFadedOverlays { get; set; } = true;
 
-	/// <summary>A cell's meshes merged by material into vertex and index arrays, and its solid triangles.</summary>
-	static void BuildCell( IReadOnlyList<MapWorldMesh> meshes, Cell cell )
+	/// <summary>
+	/// A cell's meshes merged by batch key (<paramref name="batchKeys"/>, per mesh: its material, and its lightmap page
+	/// where that has a material of its own) into vertex and index arrays, and its solid triangles. Each vertex carries its
+	/// texture UV in TexCoord0, its lightmap UV in TexCoord1 (zero when it has none) and its vertex colour.
+	/// </summary>
+	static void BuildCell( IReadOnlyList<MapWorldMesh> meshes, string[] batchKeys, Cell cell )
 	{
 		// Count first so every array is allocated once.
 		var batchSizes = new Dictionary<string, (int Vertices, int Indices)>();
@@ -276,7 +305,7 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 			var triangles = mesh.Indices.Length / 3 * 3;
 			if ( mesh.Visible )
 			{
-				var key = MaterialKey( mesh );
+				var key = batchKeys[m];
 				var size = batchSizes.GetValueOrDefault( key );
 				batchSizes[key] = (size.Vertices + mesh.Positions.Length, size.Indices + triangles);
 			}
@@ -301,7 +330,7 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 			var triangles = mesh.Indices.Length / 3 * 3;
 			if ( mesh.Visible )
 			{
-				var key = MaterialKey( mesh );
+				var key = batchKeys[m];
 				var batch = batches[key];
 				var first = batch.VertexCount;
 				var bounds = batch.VertexCount == 0 ? new BBox( source[0], source[0] ) : batch.Bounds;
@@ -310,9 +339,15 @@ internal sealed class MapLoader : SceneLoader<GameMount>
 					var position = source[v];
 					var normal = mesh.Normals is { } normals && v < normals.Length ? normals[v] : Vector3.Zero;
 					var uv = mesh.Uv0 is { } uvs && v < uvs.Length ? uvs[v] : Vector2.Zero;
-					if ( mesh.Overlay )
+					var lightmapUv = mesh.LightmapUv is { } lightmapUvs && v < lightmapUvs.Length ? lightmapUvs[v] : Vector2.Zero;
+					var color = mesh.Colors is { } colors && v < colors.Length ? colors[v] : 0xFFFFFFFFu;
+					if ( mesh.Overlay && OverlayLift != 0 )
 						position += normal * OverlayLift;
-					batch.Vertices[first + v] = new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) );
+					batch.Vertices[first + v] = new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
+					{
+						TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 ),
+						Color = new Color32( (byte)color, (byte)(color >> 8), (byte)(color >> 16), (byte)(color >> 24) ),
+					};
 					bounds = bounds.AddPoint( position );
 				}
 				CopyIndices( mesh.Indices, triangles, first, source.Length, batch.Indices.AsSpan( batch.IndexCount, triangles ) );

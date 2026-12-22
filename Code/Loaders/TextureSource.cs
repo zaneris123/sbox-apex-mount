@@ -68,13 +68,6 @@ internal static class TextureSource
 		return new Adapter( t.Width, t.Height, t.FormatIndex, t.MipCount - mips.Count, mips );
 	}
 
-	/// <summary>
-	/// Reads only the mip the material packer decodes: the largest no bigger than <paramref name="maxSize"/> (else the
-	/// smallest), from the pak or a starpak, as <see cref="Open"/> followed by picking that mip would, without reading
-	/// and decompressing the rest of the chain.
-	/// </summary>
-	public static Textures.MipData ReadForPacking( GameMount mount, RPak pak, RPak.Asset asset, int maxSize ) =>
-		Textures.PackingMip.Read( pak, asset, mount is null ? null : mount.GetStarPak, maxSize, message => Log.Warning( message ) );
 
 	/// <summary>
 	/// Reads mips [first, first + count) from a starpak, largest first, or null if the starpak is missing or the data

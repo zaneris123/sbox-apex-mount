@@ -23,13 +23,18 @@ public interface IMapSource
 
 	/// <summary>The static props.</summary>
 	IReadOnlyList<MapStaticProp> StaticProps { get; }
+
+	/// <summary>The map's BSP data (lightmaps, light probes, world lights), or null when the source has none.</summary>
+	MapAsset Bsp { get; }
 }
 
 /// <summary>
 /// One world mesh. <see cref="Positions"/>, <see cref="Normals"/> and <see cref="Uv0"/> are parallel arrays (Normals and
 /// Uv0 may be null); <see cref="Indices"/> is a triangle list into them, in Respawn's winding (see
 /// <see cref="MapLoader.FlipWinding"/>). The material is referenced by <see cref="MaterialGuid"/> (0 when unknown) or
-/// <see cref="MaterialName"/> (null when unknown).
+/// <see cref="MaterialName"/> (null when unknown). <see cref="LightmapUv"/> and <see cref="Colors"/> are parallel to
+/// <see cref="Positions"/> too (either may be null): the UV into lightmap page <see cref="LightmapPage"/> (-1 when the
+/// mesh isn't lightmapped), and the RGBA8 vertex colour as stored (red in the low byte, alpha in the top byte).
 /// </summary>
 public sealed record MapWorldMesh(
 	Vector3[] Positions,
@@ -40,7 +45,11 @@ public sealed record MapWorldMesh(
 	string MaterialName,
 	bool Solid = true,
 	bool Visible = true,
-	bool Overlay = false );
+	bool Overlay = false,
+	bool Faded = false,
+	Vector2[] LightmapUv = null,
+	int LightmapPage = -1,
+	uint[] Colors = null );
 
 /// <summary>
 /// One static prop. The model is an "mdl_" asset in the same map pak, referenced by <see cref="ModelGuid"/> (0 when
@@ -140,6 +149,9 @@ internal static class MapSource
 		}
 
 		var converted = new MapWorldMesh[meshes.Count];
+		// The material sorts and lightmap headers each mesh's lightmap page comes from, read once before the workers share them.
+		_ = map.MaterialSorts;
+		_ = map.LightmapHeaders;
 		using ( LoadStats.Measure( "map world convert (wall)" ) )
 		{
 			ParallelFor( 0, meshes.Count, i =>
@@ -153,11 +165,14 @@ internal static class MapSource
 				// Mesh flag 0x10: a layer drawn over other world geometry (decals, glass, and "_bm_transparent" blend layers).
 				// It sits exactly on the surface beneath it, which already collides, so it isn't solid itself.
 				var overlay = !m.IsTool && !effect && (m.Flags & MapAsset.MeshFlagOverlay) != 0;
+				// Some fade into the surface by vertex alpha (blend layers, drips, bolt decals); most are fully opaque.
+				var faded = overlay && m.Colors is { } colors && Array.Exists( colors, c => (c >> 24) != 0xFF );
 				var solid = !effect && !overlay && (!m.IsTool || m.MaterialPath.Contains( "clip", StringComparison.Ordinal ));
 				converted[i] = new MapWorldMesh(
 					ToVectors( m.Positions ), m.Normals is null ? null : ToVectors( m.Normals ),
 					m.Uv0 is null ? null : ToVectors( m.Uv0 ), m.Indices, m.MaterialGuid, m.MaterialPath ?? m.MaterialName,
-					solid, !m.IsTool && !effect, overlay );
+					solid, !m.IsTool && !effect, overlay, faded,
+					m.LightmapUv is null ? null : ToVectors( m.LightmapUv ), map.LightmapPageOf( m ), m.Colors );
 			} );
 		}
 		var world = new List<MapWorldMesh>( meshes.Count );
@@ -187,7 +202,7 @@ internal static class MapSource
 			first = false;
 		}
 
-		return new Adapter( name, bounds, world, entities.Entities, props );
+		return new Adapter( name, bounds, world, entities.Entities, props, map );
 	}
 
 	static Vector3[] ToVectors( System.Numerics.Vector3[] source )
@@ -228,5 +243,6 @@ internal static class MapSource
 		BBox Bounds,
 		IReadOnlyList<MapWorldMesh> WorldMeshes,
 		IReadOnlyList<IReadOnlyDictionary<string, string>> Entities,
-		IReadOnlyList<MapStaticProp> StaticProps ) : IMapSource;
+		IReadOnlyList<MapStaticProp> StaticProps,
+		MapAsset Bsp = null ) : IMapSource;
 }

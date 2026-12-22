@@ -2,6 +2,7 @@
   "Title": "Apex Legends",
   "Type": "mount",
   "Org": "local",
+  "OrgTitle": null,
   "Ident": "apex",
   "Schema": 1,
   "IncludeSourceFiles": true,

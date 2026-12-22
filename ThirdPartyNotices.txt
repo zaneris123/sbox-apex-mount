@@ -1,0 +1,45 @@
+Third-party notices for the Apex Legends mount
+
+This mount is licensed under the GNU General Public License, version 3 or later (see LICENSE). It includes or is
+adapted from the following third-party work. THIRD_PARTY_NOTICES.md in the mount's source has the same notices.
+
+
+ooz
+---
+Code/Oodle/OodleDecoder*.cs are a C# port of the Kraken, Mermaid/Selkie and Leviathan decompressors from ooz.
+
+Source: https://github.com/powzix/ooz
+Copyright (C) 2016, Powzix
+Licence: GNU General Public License, version 3 or later (GPL-3.0-or-later). The full licence text is in LICENSE.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version. This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more
+details.
+
+Oodle is a compression format by RAD Game Tools (Epic Games). This mount doesn't include or load any RAD/Epic code; it
+decodes the format with the ooz port above.
+
+
+Facepunch sbox-mounts
+---------------------
+Assets/shaders/apex/apex_model.shader is adapted from r2_model.shader, and the material and map lighting code follows
+the approach of the Titanfall 2 support (SourceEngine/Code/Formats/Respawn/), in Facepunch's sbox-mounts.
+
+Source: https://github.com/Facepunch/sbox-mounts
+Copyright (c) 2025 Facepunch Studios Ltd
+Licence: MIT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

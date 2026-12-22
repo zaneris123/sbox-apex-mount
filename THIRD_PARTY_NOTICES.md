@@ -1,5 +1,8 @@
 # Third-party notices
 
+`ThirdPartyNotices.txt` has the same notices as plain text: s&box reads that file from a mount's root folder
+(`Sandbox.Mounting.Directory.GetThirdPartyNotices`) and shows it from the mount's menu, and its mount build copies it.
+
 ## ooz
 
 `Code/Oodle/OodleDecoder*.cs` are a C# port of the Kraken, Mermaid/Selkie and Leviathan decompressors from ooz.
@@ -14,3 +17,25 @@ The port keeps ooz's structure and names so it can be compared with the original
 
 Oodle is a compression format by RAD Game Tools (Epic Games). This mount doesn't include or load any RAD/Epic code; it
 decodes the format with the ooz port above.
+
+## Facepunch sbox-mounts
+
+`Assets/shaders/apex/apex_model.shader` is adapted from `r2_model.shader`, and the material and map lighting code follows
+the approach of the Titanfall 2 support (`SourceEngine/Code/Formats/Respawn/`), in Facepunch's sbox-mounts.
+
+- Source: https://github.com/Facepunch/sbox-mounts
+- Copyright (c) 2025 Facepunch Studios Ltd
+- Licence: MIT (s&box's open-source licence, as published with https://github.com/Facepunch/sbox-public)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

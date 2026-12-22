@@ -1,0 +1,263 @@
+// Apex Legends material, adapted from Facepunch's r2_model.shader (sbox-mounts, SourceEngine; MIT, Copyright (c) 2025
+// Facepunch Studios Ltd; see THIRD_PARTY_NOTICES.md). Respawn's textures are bound as they are: _col albedo, _nml BC5
+// normal, _gls gloss, _spc specular colour, _ao, _cav, _ilm emissive, _opa opacity; specular/gloss becomes metal/roughness
+// per pixel. Lit by the scene, or on a map by its baked lightmap and real-time light lists in place of the probes'
+// indirect light.
+import sbox.surface.v1;
+
+#include "sbox/engine.slangh"
+
+// What the material's textures and constants make of a pixel
+struct ApexRead
+{
+	float2 Uv;
+	float3 Color;          // the albedo texture, tinted
+	float3 Albedo;         // the lit albedo: the specular colour where it's metal
+	float3 Normal;
+	float Roughness;
+	float Metalness;
+	float Occlusion;
+	float3 Emissive;
+	float Opacity;
+	float EmissiveAlpha;   // what the emissive is faded by: the opacity, where the material asks (c_useAlphaModulateEmissive)
+}
+
+// The mesh's own vertex colour (COLOR0), read from its vertex buffer as vertex_color.shader reads it. Map world meshes
+// carry Respawn's per-vertex colour (MapLoader writes it), whose alpha fades blend layers, drips and bolt decals into the
+// surface beneath. Model meshes have none, which the engine reads as (0, 0, 0, 1): no fade.
+public struct ApexMeshColor
+{
+	public float4 Color : COLOR0;
+}
+
+// The second uv set (TexCoord1) is the world's lightmap uv; models leave it zero
+[VertexLayout( VertexLayout.Common ), Stream( Stream.SecondaryUv ), Stream( Stream.Color ), DepthBias( 250, 0.5 )]
+public struct ApexModel : ISurface
+{
+	typealias Varyings = ApexMeshColor;
+
+	[Srgb] Texture2D Color;
+	// BC5 tangent-space normal: X in red, Y in green (DirectX convention, as in Source)
+	[Srgb( false )] Texture2D Normal;
+	[Srgb( false )] Texture2D Gloss;
+	[Srgb] Texture2D Specular;
+	[Srgb( false )] Texture2D Occlusion;
+	[Srgb( false )] Texture2D Cavity;
+	[Srgb] Texture2D Emissive;
+	[Srgb( false )] Texture2D Opacity;
+
+	// Baked sky lightmap (rBSP lump 0x62): colour with an RGBM-style scale in alpha, and a world-space dominant direction
+	// whose length is its strength. Decoded as the game's world shaders do.
+	[Srgb( false )] Texture2D LightmapColor;
+	[Srgb( false )] Texture2D LightmapDirection;
+	[Sampler( Filter.Bilinear, Address.Clamp )] SamplerState LightmapSampler;
+
+	// Real-time lights baked into the lightmap (rBSP lumps 0x69, 0x7A, 0x36): each texel lists up to four world lights with
+	// their baked visibility, lit per pixel as the game's world shaders light their HardwareLight records. The sun stays
+	// s&box's shadowed directional light, as it is the game's shadow-mapped sun.
+	[Srgb( false )] Texture2D R2RealTimeLightIds;
+	[Srgb( false )] Texture2D R2RealTimeLightVisibility;
+	[Srgb( false )] Texture2D R2WorldLights;
+
+	[Feature, AlphaTest] bool AlphaTest;
+	// Premultiplied, as Respawn's translucent materials blend (one, one minus source alpha); additive cards add (one, one)
+	[Feature, Blend( BlendMode.Premultiplied )] bool Translucent;
+	[Feature, Blend( BlendMode.Additive )] bool Additive;
+	[Feature, TwoSided] bool DoubleSided;
+	[Feature] bool Lightmap;
+	// Decals lie on the surfaces they mark; Respawn biases their depth so they win, as Source's decals are
+	[Feature, DepthBias] bool R2Decal;
+
+	float3 SkyLightColor;
+	float LightmapScale = 1;
+	float UseColorAlpha;
+	float R2AlphaReference = 0.5;
+	bool FogEnabled = true;
+
+	// The material's CBufUberStatic, used as its shader set's features say (MaterialLoader)
+	float R2Unlit;
+	float R2Hidden;                                        // atmosphere effect cards, left out
+	float4 R2AlbedoTint = 1;                               // c_albedoTint, c_opacity
+	float4 R2EmissiveTint = 1;                             // c_emissiveTint, c_useAlphaModulateEmissive
+	float4 R2AlphaEdgeFade = float4( 0, 1, 1, 0 );         // exponent, inner, outer, enabled
+	float3 R2AlphaDistanceFade = float3( 0, 1, 0 );        // scale, bias, enabled
+	float4 R2UvRotScale = float4( 1, 0, 0, 1 );            // c_uv1RotScaleX, c_uv1RotScaleY
+	float3 R2UvTranslate;                                  // c_uv1Translate, 1 when it's a scroll rate
+
+	ApexRead Read( SurfaceInput<Varyings> i )
+	{
+		ApexRead r;
+		// The material's UV transform, scrolling with time for "Uv1at" shaders; the emissive texture keeps the mesh's UVs
+		r.Uv = float2( dot( i.Uv, R2UvRotScale.xy ), dot( i.Uv, R2UvRotScale.zw ) )
+			+ R2UvTranslate.xy * ( R2UvTranslate.z > 0.5 ? i.Time : 1.0 );
+		float4 color = i.Sample( Color, r.Uv );
+		color.rgb *= R2AlbedoTint.rgb;
+		float2 xy = i.Sample( Normal, r.Uv ).rg * 2.0 - 1.0;
+		float gloss = i.Sample( Gloss, r.Uv ).r;
+		float3 specular = i.Sample( Specular, r.Uv ).rgb;
+		r.Occlusion = i.Sample( Occlusion, r.Uv ).r * i.Sample( Cavity, r.Uv ).r;
+		r.Emissive = i.Sample( Emissive, i.Uv ).rgb * R2EmissiveTint.rgb;
+		float opacity = ( UseColorAlpha > 0.5 ? color.a : 1.0 ) * i.Sample( Opacity, r.Uv ).r * R2AlbedoTint.a;
+		// A blended surface fades by its mesh's vertex alpha (the world's overlays); opaque and cut-out ones don't
+		if ( Translucent || Additive )
+			opacity *= saturate( i.Varyings.Color.a );
+
+		// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera
+		float3 fromCamera = i.Position - i.Camera;
+		float cameraDistance = length( fromCamera );
+		if ( R2AlphaEdgeFade.w > 0.5 )
+		{
+			float edge = max( 1.0 - abs( dot( i.Normal, fromCamera / max( cameraDistance, 1e-4 ) ) ), 0.0 );
+			opacity *= max( lerp( R2AlphaEdgeFade.y, R2AlphaEdgeFade.z, pow( edge, R2AlphaEdgeFade.x ) ), 0.0 );
+		}
+		if ( R2AlphaDistanceFade.z > 0.5 )
+			opacity *= saturate( cameraDistance * R2AlphaDistanceFade.x + R2AlphaDistanceFade.y );
+		r.Opacity = opacity;
+		r.EmissiveAlpha = R2EmissiveTint.w > 0.5 ? opacity : 1.0;
+
+		// Specular/gloss to metal/roughness: a spec/gloss metal has bright specular over a dark albedo. Requiring both keeps
+		// moderately shiny dielectrics (foliage, paint) out of the metal path.
+		float albedoLuminance = dot( color.rgb, float3( 0.2126, 0.7152, 0.0722 ) );
+		r.Metalness = saturate( ( max( specular.r, max( specular.g, specular.b ) ) - 0.25 ) / 0.35 ) * saturate( 1.5 - 3.0 * albedoLuminance );
+		r.Color = color.rgb;
+		r.Roughness = saturate( 1.0 - gloss );
+		// The tools' Source tangent space has positive Y down
+		float3 tangentNormal = float3( xy.x, -xy.y, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) );
+		r.Normal = normalize( tangentNormal.x * normalize( i.TangentU ) + tangentNormal.y * normalize( i.TangentV ) + tangentNormal.z * i.Normal );
+		r.Albedo = lerp( color.rgb, specular, r.Metalness );
+		return r;
+	}
+
+	void Output( ApexRead r, inout SurfaceOutput o )
+	{
+		o.Albedo = r.Albedo;
+		o.Normal = r.Normal;
+		o.Roughness = r.Roughness;
+		o.Metalness = r.Metalness;
+		o.AmbientOcclusion = r.Occlusion;
+		o.Emission = r.Emissive;
+		o.Opacity = r.Opacity;
+		o.AlphaTestReference = R2AlphaReference;
+		o.Unlit = R2Unlit > 0.5;
+	}
+
+	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		Output( Read( i ), o );
+	}
+
+	// The game's sky term: a dominant sky direction whose length is how much sky is seen
+	float SkyVisibility( float3 normal, float3 direction )
+	{
+		float strength2 = dot( direction, direction );
+		float facing = dot( normal, direction );
+		return saturate( ( max( strength2, facing ) + facing ) * sqrt( strength2 ) * 0.5 );
+	}
+
+	// One world light reaching a point, diffuse: the world and model shaders' HardwareLight evaluation. Its falloff is its
+	// radius window (1 + linear x + quadratic x², x its distance over its radius) or, flagged, inverse-square windowed to
+	// its radius; spots ramp linearly across their cone, squared by their exponent. Diffuse only: specular stays with
+	// s&box's lights.
+	float3 WorldLight( uint index, float3 positionWs, float3 normal )
+	{
+		float4 position = R2WorldLights.Load( int3( 0, index, 0 ) );
+		float4 color = R2WorldLights.Load( int3( 1, index, 0 ) );
+		uint kind = (uint)color.w;
+		if ( kind & 4 )
+			return 0;
+		float4 spot = R2WorldLights.Load( int3( 2, index, 0 ) );
+		float4 attenuation = R2WorldLights.Load( int3( 3, index, 0 ) );
+		float3 toLight = position.xyz - positionWs;
+		float distance2 = dot( toLight, toLight );
+		float3 l = toLight * rsqrt( max( distance2, 1e-6 ) );
+		float falloff;
+		if ( kind & 1 )
+		{
+			float window = max( 1.0 - ( attenuation.w * distance2 ) * ( attenuation.w * distance2 ), 0.0 );
+			falloff = window * window / ( distance2 + 1.0 );
+		}
+		else
+		{
+			float x2 = saturate( max( distance2 * position.w * position.w, attenuation.w ) );
+			falloff = 1.0 + attenuation.y * sqrt( x2 ) + attenuation.z * x2;
+		}
+		if ( kind & 2 )
+		{
+			float cone = saturate( spot.w + dot( spot.xyz, l ) );
+			falloff *= lerp( cone, cone * cone, attenuation.x );
+		}
+		return color.rgb * max( falloff, 0.0 ) * saturate( dot( normal, l ) );
+	}
+
+	// The world shader's real-time light loop over a texel's (up to) four lights, resolved to world light indices when the
+	// map loads (65535 for none), each scaled by its baked visibility
+	float3 RealTimeLights( float3 positionWs, float3 normal, float2 lightmapUv )
+	{
+		uint2 size = R2RealTimeLightIds.Size();
+		if ( size.x <= 1 )
+			return 0; // a page without real-time lights keeps the default texture
+		int2 texel = int2( lightmapUv * float2( size ) );
+		uint4 indices = (uint4)round( R2RealTimeLightIds.Load( int3( texel, 0 ) ) * 65535.0 );
+		float4 visibility = R2RealTimeLightVisibility.SampleLevel( LightmapSampler, lightmapUv, 0 );
+		float3 total = 0;
+		[unroll]
+		for ( int slot = 0; slot < 4; slot++ )
+		{
+			if ( indices[slot] != 65535 )
+				total += WorldLight( indices[slot], positionWs, normal ) * visibility[slot];
+		}
+		return total;
+	}
+
+	public float4 Shade<L : ISurfaceLighting>( SurfaceInput<Varyings> i, L lighting, inout SurfaceOutput o )
+	{
+#if PROGRAM != VFX_PROGRAM_VS
+		if ( R2Hidden > 0.5 )
+			discard;
+		ApexRead r = Read( i );
+		Output( r, o );
+		// The engine tests an opaque material's alpha after Shade; a blended one keeps its alpha, so it's tested here
+		if ( AlphaTest && ( Translucent || Additive ) )
+			clip( r.Opacity - R2AlphaReference );
+		bool fog = FogEnabled && lighting.FogEnabled();
+
+		if ( Additive )
+		{
+			// Godrays, glows and atmosphere cards: unlit, added to the frame, faded by the fog in front of them
+			float transmittance = fog ? Fog::Transmittance( i.Position, i.ScreenPosition.xy ) : 1.0;
+			return float4( ( r.Color * r.Opacity + r.Emissive * r.EmissiveAlpha ) * transmittance, 1.0 );
+		}
+
+		if ( R2Unlit > 0.5 )
+		{
+			// Unlit uber shaders (sky domes, vista and cloud cards): albedo and emissive as they are, fogged, premultiplied
+			float3 unlit = fog ? Fog::Apply( i.Position, i.ScreenPosition.xy, r.Color ) : r.Color;
+			if ( Translucent )
+				return float4( unlit * r.Opacity + r.Emissive * r.EmissiveAlpha, r.Opacity );
+			return float4( unlit + r.Emissive, 1.0 );
+		}
+
+		float3 indirect = 0;
+		if ( Lightmap )
+		{
+			float4 baked = LightmapColor.Sample( LightmapSampler, i.Uv2 );
+			float3 direction = LightmapDirection.Sample( LightmapSampler, i.Uv2 ).rgb * 2.007874 - 1.0;
+			indirect = baked.rgb * ( baked.a * 3.984375 + 0.015625 ) * saturate( dot( o.Normal, i.Normal ) )
+				+ SkyLightColor * SkyVisibility( o.Normal, direction );
+			o.Emission += o.Albedo * ( 1.0 - o.Metalness ) * RealTimeLights( i.Position, o.Normal, i.Uv2 ) * LightmapScale;
+		}
+
+		o = lighting.ApplyDecals( o );
+		SurfaceLight light = lighting.LightMaterial( o );
+		// The baked lighting replaces the engine's ambient term; the sun stays a dynamic light
+		if ( Lightmap )
+			light.IndirectDiffuse = indirect * LightmapScale;
+		float3 color = light.Color( o );
+		if ( fog )
+			color = Fog::Apply( i.Position, i.ScreenPosition.xy, color );
+		return float4( Translucent ? color * o.Opacity : color, o.Opacity );
+#else
+		return 0;
+#endif
+	}
+}

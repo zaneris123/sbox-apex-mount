@@ -29,13 +29,16 @@ were tested, and there will be rough edges.
 
 - **Models** from the shared paks, legend skins and charms: meshes, LODs, skins (material groups), skeletons and
   collision. Animations are decoded when a model is loaded.
-- **Materials and textures**: Respawn's specular/gloss materials converted for s&box's standard shader (metalness
-  from the spec map, normal + roughness, ambient occlusion), alpha-tested cut-outs, translucent glass and decals,
-  and two-sided cloth and foliage, following each material's own flags. Textures are uploaded in their own block
-  formats, and decoded on the CPU where a material needs them repacked (BC6H can't be decoded for that yet).
+- **Materials and textures**: Respawn's specular/gloss materials drawn with the mount's own shader, adapted from
+  Facepunch's Titanfall 2 shader: the textures are bound as they are (albedo, normal, gloss, specular, AO, cavity,
+  emissive, opacity) and specular/gloss becomes metal/roughness per pixel. Blending, alpha testing, two-sided
+  drawing and decal depth bias follow each material's own draw state. Textures are uploaded in their own block
+  formats, with no CPU decoding.
 - **Maps** as scenes (`mount://apex/maps/<map>.scene`): world geometry split into cells, static props, and entities
   placed as models with their classname, keyvalues and tags (for example `door`) but no behaviour. Doors, ziplines and
-  so on are game code, left to whoever uses the map.
+  so on are game code, left to whoever uses the map. Map scenes keep s&box's generated navmesh but without its
+  automatic jump and drop links: a battle royale map makes tens of thousands, which stall the editor. Turn the
+  scene's navmesh GenerateLinks setting on to have them.
 - **Patches**: paks are read as the game has them, with their newest patch applied.
 
 ## What it doesn't do (yet)
@@ -43,8 +46,9 @@ were tested, and there will be rough edges.
 - **Audio isn't available.** Apex's sounds are compressed with RAD Audio (Miles 10), and there's no open decoder for
   it: the only ones are RAD/Epic's own licensed code and the game's. The mount doesn't read or register any sounds.
 - **Unlit effects** (glows, light shafts, particles, holograms) aren't drawn.
-- **World overlay layers** (decals, blend layers and glass lying on map surfaces) are left out by default, because
-  s&box's standard shader can't fade them the way the game does.
+- **Faded world overlays**: decals and blend layers that fade by vertex alpha (drips, worn ground patches, bolt
+  decals) are drawn faded by it, as blended surfaces; the vertex colour's RGB isn't used. Glass, signs and painted
+  decals are drawn as they are. `MapLoader.DrawFadedOverlays` leaves the faded ones out.
 - Foliage colour and some lighting differ from the game.
 
 ## Installing for development
@@ -56,4 +60,5 @@ location), then restart s&box. `uninstall.ps1` removes the link.
 
 GPL-3.0-or-later; see [LICENSE](LICENSE). The Oodle decompressor in `Code/Oodle/` is ported from
 [ooz](https://github.com/powzix/ooz) by Powzix (GPL-3.0-or-later), which is why the whole mount is under the GPL. See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The same notices are in `ThirdPartyNotices.txt`, the file s&box
+shows for a mount (right-click the mount in the menu's mount list, then "Third-party notices").

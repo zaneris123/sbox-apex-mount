@@ -69,11 +69,47 @@ public enum TextureRole
 	EmissiveMultiply2,
 }
 
+/// <summary>
+/// A material snapshot's ("msnp" v1, 64 byte header) D3D11 state: a blend word per render target (eight at 0x00; bit 1
+/// enables blending, bits 2-6 and 7-11 are the source and destination D3D11_BLEND values minus one), depth flags (u16 at
+/// 0x24) and rasterizer flags (u16 at 0x26). The encoding is the one Titanfall 2 keeps in its material header, as read by
+/// Facepunch's Titanfall 2 support (sbox-mounts, RespawnAssets.ApplyRenderState). Checked over the 2,151 colour materials
+/// of mp_rr_freedm_skulltown.rpak and common_mp.rpak: blending is on for exactly the materials with flag 0x02, cull-none
+/// for exactly those with flag 0x80, and raster bit 0x10 only on decals, posters and drips.
+/// </summary>
+public readonly record struct MaterialRenderState( uint Blend, ushort Depth, ushort Raster )
+{
+	const int One = 2;
+
+	/// <summary>Blended over what's behind it.</summary>
+	public bool Blends => (Blend & 2) != 0;
+
+	/// <summary>Added to the frame (destination ONE): glows, godrays, effect cards. Other blends are premultiplied.</summary>
+	public bool IsAdditive => Blends && ((Blend >> 7) & 31) + 1 == One;
+
+	/// <summary>Drawn from both sides (cull none).</summary>
+	public bool IsTwoSided => (Raster & 0b110) == 0b010;
+
+	/// <summary>Depth-biased onto the surface it marks: decals, posters, painted lines.</summary>
+	public bool IsDecal => (Raster & 0x10) != 0;
+}
+
 /// <summary>One of the five UV transforms in the uber constant buffer: uv' = (dot(uv, RotScaleX), dot(uv, RotScaleY)) + Translate.</summary>
 public readonly record struct MaterialUvTransform( float RotScaleXx, float RotScaleXy, float RotScaleYx, float RotScaleYy, float TranslateX, float TranslateY )
 {
 	public bool IsIdentity => RotScaleXx == 1 && RotScaleXy == 0 && RotScaleYx == 0 && RotScaleYy == 1 && TranslateX == 0 && TranslateY == 0;
 }
+
+/// <summary>
+/// What a material's shaders do with its uber constants (<see cref="MaterialAsset.ReadShaderUse"/>).
+/// </summary>
+/// <param name="AlbedoUv">Where the albedo is sampled, or null when the shader samples it at coordinates that aren't an
+/// affine function of the mesh UV and time (world-projected, distorted, scaled by the model instance, rotating).</param>
+/// <param name="AlphaEdgeFade">The pixel shader fades opacity by how edge-on the surface is seen (c_alphaEdgeFade*).</param>
+/// <param name="AlphaDistanceFade">The pixel shader fades opacity by camera distance (c_alphaDistanceFade*).</param>
+/// <param name="AlphaModulatesEmissive">The pixel shader reads c_useAlphaModulateEmissive and it's set: the emissive fades with
+/// the opacity instead of being added at full strength.</param>
+public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, bool AlphaEdgeFade, bool AlphaDistanceFade, bool AlphaModulatesEmissive );
 
 /// <summary>
 /// A matl asset (version 23, header size 0xC8).
@@ -180,6 +216,19 @@ public sealed class MaterialAsset
 	/// banners, foliage, nets and fiberglass panels.
 	/// </summary>
 	public bool IsTwoSided => (Flags & 0x80) != 0;
+
+	/// <summary>
+	/// The material's draw state, from its snapshot asset (<see cref="SnapshotGuid"/>, "msnp" v1), or null when the
+	/// snapshot can't be found.
+	/// </summary>
+	public MaterialRenderState? ReadRenderState( Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
+	{
+		if ( SnapshotGuid == 0 || lookup( SnapshotGuid ) is not { } s || s.Asset.TypeName != "msnp" || s.Asset.HeaderSize < 0x28 )
+			return null;
+		var h = s.Pak.Read( s.Asset.Header, 0x28 );
+		return new MaterialRenderState( BinaryPrimitives.ReadUInt32LittleEndian( h ), BinaryPrimitives.ReadUInt16LittleEndian( h.AsSpan( 0x24 ) ),
+			BinaryPrimitives.ReadUInt16LittleEndian( h.AsSpan( 0x26 ) ) );
+	}
 	public ulong Flags2 { get; }
 	public MaterialShaderType ShaderType { get; }
 	public ulong TextureAnimationGuid { get; }
@@ -458,7 +507,13 @@ public sealed class MaterialAsset
 
 	float F( int offset ) => HasUberBuffer ? BinaryPrimitives.ReadSingleLittleEndian( ConstantBuffer.AsSpan( offset ) ) : 0f;
 
-	/// <summary>c_uv1..c_uv5 (index 0..4) at 0x00 + 24 * index. Identity when there is no uber buffer.</summary>
+	/// <summary>
+	/// c_uv1..c_uv5 (index 0..4) at 0x00 + 24 * index, as stored. Identity when there is no uber buffer. Which textures a
+	/// transform moves, and how its six floats are used, depends on the shader variant: on Skull Town most materials
+	/// with a non-identity c_uv1 use it for their detail textures only, some static variants apply it as
+	/// <c>(dot(uv + T, X), dot(uv + T, Y))</c>, and animated ones read X as (angle, u scale), Y as (half-float pivot,
+	/// v scale) and T as a scroll rate. <see cref="ReadShaderUse"/> reads where the shader actually samples the albedo.
+	/// </summary>
 	public MaterialUvTransform GetUvTransform( int index )
 	{
 		if ( !HasUberBuffer || index < 0 || index > 4 )
@@ -471,6 +526,12 @@ public sealed class MaterialAsset
 	public float Opacity => HasUberBuffer ? F( 0x90 ) : 1f;
 	/// <summary>c_alphaTestReference (0xBC).</summary>
 	public float AlphaTestReference => F( 0xBC );
+	/// <summary>c_alphaEdgeFadeExponent, c_alphaEdgeFadeInner, c_alphaEdgeFadeOuter (0x98, 0x9C, 0xA0).</summary>
+	public (float Exponent, float Inner, float Outer) AlphaEdgeFade => (F( 0x98 ), F( 0x9C ), F( 0xA0 ));
+	/// <summary>c_useAlphaModulateEmissive (0xA4): nonzero when the emissive fades with the opacity.</summary>
+	public float UseAlphaModulateEmissive => F( 0xA4 );
+	/// <summary>c_alphaDistanceFadeScale, c_alphaDistanceFadeBias (0xB4, 0xB8): opacity *= saturate(distance * scale + bias).</summary>
+	public (float Scale, float Bias) AlphaDistanceFade => (F( 0xB4 ), F( 0xB8 ));
 	/// <summary>c_layerBlendRamp (0x8C).</summary>
 	public float LayerBlendRamp => F( 0x8C );
 	/// <summary>Linear albedo tint, yzw of c_zUpBlendingVertexAlphaAndL0_albedoTint (0x164). (1,1,1) by default.</summary>
@@ -483,6 +544,28 @@ public sealed class MaterialAsset
 	public (float R, float G, float B) PerfSpecColor => (F( 0x184 ), F( 0x188 ), F( 0x18C ));
 	/// <summary>x of c_L0_perfGlossAndL1_albedoTint (0x190), the constant gloss used when there is no gloss texture.</summary>
 	public float PerfGloss => F( 0x190 );
+
+	/// <summary>
+	/// What the material's shader set does with its uber constants, read from the shaders' code (see
+	/// <see cref="DxilShader"/>), as Facepunch's Titanfall 2 support reads it from Respawn's shader set names (Apex's sets
+	/// are unnamed): where the pixel shader samples the albedo, and whether it reads the alpha edge fade, the alpha
+	/// distance fade and c_useAlphaModulateEmissive. Default (nothing known) without an uber buffer or readable shaders.
+	/// </summary>
+	public MaterialShaderUse ReadShaderUse( Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
+	{
+		if ( !HasUberBuffer )
+			return default;
+		var (vertex, pixel) = ShaderSetReflection.GetShaders( ShaderSetGuid, lookup );
+		if ( pixel == null )
+			return default;
+		var albedo = GetSlot( TextureRole.Albedo );
+		var reads = pixel.UberOffsetsRead;
+		return new MaterialShaderUse(
+			albedo < 0 ? null : ShaderUvEvaluator.Mapping( vertex, pixel, albedo, ConstantBuffer ),
+			reads.Contains( 0x98 ) && reads.Contains( 0x9C ) && reads.Contains( 0xA0 ),
+			reads.Contains( 0xB4 ) && reads.Contains( 0xB8 ),
+			reads.Contains( 0xA4 ) && UseAlphaModulateEmissive != 0 );
+	}
 
 	public override string ToString() =>
 		$"matl {Guid:X16} '{Name}' sp={SurfaceProp} shds={ShaderSetGuid:X16} {ShaderType} textures={TextureGuids.Length} cb={ConstantBuffer.Length}";
@@ -541,6 +624,14 @@ public static class ShaderSetReflection
 	/// <summary>Space 0 SRV register to name for one shdr asset, or null if it can't be read.</summary>
 	public static Dictionary<int, string> ReadShaderTextureNames( ulong shaderGuid, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
 	{
+		var bytecode = ReadShaderBytecode( shaderGuid, lookup );
+		var stat = bytecode == null ? null : FindDxbcPart( bytecode, "STAT" );
+		return stat == null ? null : DxilReflection.ReadSrvNames( stat );
+	}
+
+	/// <summary>A shdr asset's bytecode (a DXBC container), or null if it can't be found or read.</summary>
+	public static byte[] ReadShaderBytecode( ulong shaderGuid, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
+	{
 		if ( shaderGuid == 0 || lookup( shaderGuid ) is not { } r || r.Asset.TypeName != "shdr" || !r.Asset.Data.IsValid )
 			return null;
 		var pak = r.Pak;
@@ -551,9 +642,39 @@ public static class ShaderSetReflection
 		var size = BinaryPrimitives.ReadInt32LittleEndian( d.AsSpan( 8 ) );
 		if ( !code.IsValid || code.Index >= pak.PageCount || size < 32 || code.Offset + (long)size > pak.PageSize( code.Index ) )
 			return null;
-		var bytecode = pak.Read( code, size );
-		var stat = FindDxbcPart( bytecode, "STAT" );
-		return stat == null ? null : DxilReflection.ReadSrvNames( stat );
+		return pak.Read( code, size );
+	}
+
+	static readonly Dictionary<ulong, DxilShader> Shaders = new();
+
+	/// <summary>
+	/// A shader set's vertex and pixel shader read for their code (<see cref="DxilShader"/>); either is null when it can't
+	/// be found or read. Cached per shader once found.
+	/// </summary>
+	public static (DxilShader Vertex, DxilShader Pixel) GetShaders( ulong shaderSetGuid, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
+	{
+		if ( lookup( shaderSetGuid ) is not { } s || s.Asset.TypeName != "shds" || s.Asset.HeaderSize < 0x50 )
+			return (null, null);
+		var h = s.Pak.Read( s.Asset.Header, 0x50 );
+		return (GetShader( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( 0x40 ) ), lookup ),
+			GetShader( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( 0x48 ) ), lookup ));
+	}
+
+	static DxilShader GetShader( ulong guid, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
+	{
+		lock ( Shaders )
+		{
+			if ( Shaders.TryGetValue( guid, out var cached ) )
+				return cached;
+		}
+		// A shader that isn't found yet (its pak not opened) isn't cached, so it's found once its pak is.
+		var bytecode = ReadShaderBytecode( guid, lookup );
+		if ( bytecode == null )
+			return null;
+		var shader = DxilShader.Read( bytecode );
+		lock ( Shaders )
+			Shaders[guid] = shader;
+		return shader;
 	}
 
 	/// <summary>Finds a part of a DXBC container and returns its payload, or null.</summary>

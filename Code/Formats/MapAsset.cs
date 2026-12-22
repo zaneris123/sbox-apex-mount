@@ -31,7 +31,7 @@ namespace ApexMount.Formats;
 /// No file IO happens here: paks and starpaks come from the resolvers given to <see cref="Open"/>.
 /// </para>
 /// </summary>
-public sealed class MapAsset
+public sealed partial class MapAsset
 {
 	// ------------------------------------------------------------------ lump ids
 

@@ -189,8 +189,7 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 
 	/// <summary>
 	/// What a skin shows on a slot that's an unlit effect there: nothing, as effect meshes aren't drawn elsewhere. A
-	/// translucent complex.shader material with zero opacity (checked in the editor: it draws no pixels, while
-	/// materials/tools/toolsinvisible.vmat draws its magenta tool texture).
+	/// translucent material with zero opacity (materials/tools/toolsinvisible.vmat would draw its magenta tool texture).
 	/// </summary>
 	static Material InvisibleMaterial
 	{
@@ -202,9 +201,10 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 			var material = Material.Create( name, MaterialLoader.ShaderPath, false ) ?? Material.Create( name, Shader.Load( MaterialLoader.ShaderPath ), false );
 			if ( material is null )
 				return MaterialLoader.ErrorMaterial;
-			material.Set( "F_TRANSLUCENT", 1 );
-			material.Set( "g_tColor", Texture.Create( 1, 1 ).WithData( new byte[4] ).Finish() );
-			material.Set( "g_flOpacityScale", 0f );
+			// Blended at zero opacity: draws nothing
+			material.SetFeature( "F_TRANSLUCENT", 1 );
+			material.Set( "g_tColor", Texture.Black );
+			material.Set( "g_vR2AlbedoTint", new Vector4( 0, 0, 0, 0 ) );
 			return invisible = material;
 		}
 	}

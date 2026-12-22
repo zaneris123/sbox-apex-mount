@@ -5,7 +5,7 @@ namespace ApexMount;
 
 // The s&box side's view of a "matl" (v23) asset, read by Code\Formats\MaterialAsset.cs.
 
-/// <summary>A "matl" asset's name and the textures the material loader binds.</summary>
+/// <summary>A "matl" asset's name, the textures the material loader binds, and how it's drawn.</summary>
 public interface IMaterialSource
 {
 	/// <summary>The material's name as stored in the pak (e.g. "material/models/foo/bar_sknp.rpak"), or null.</summary>
@@ -32,29 +32,62 @@ public interface IMaterialSource
 	/// <summary>The ambient occlusion texture ("_ao", BC4, first UV set), or 0.</summary>
 	ulong AmbientOcclusionGuid { get; }
 
+	/// <summary>The cavity texture ("_cav", BC4), multiplied with the AO, or 0.</summary>
+	ulong CavityGuid => 0;
+
+	/// <summary>The emissive texture ("_ilm"), or 0.</summary>
+	ulong EmissiveGuid => 0;
+
 	/// <summary>
 	/// The alpha-test cutoff (c_alphaTestReference): above 0 on cut-out materials such as foliage and fences, whose albedo
 	/// alpha is the mask. 0 on opaque materials.
 	/// </summary>
 	float AlphaTestReference => 0;
 
+	/// <summary>Cut out against <see cref="AlphaTestReference"/> (material flag 0x10).</summary>
+	bool IsAlphaTested => false;
+
 	/// <summary>A separate opacity mask ("_opa", BC4), used instead of the albedo's alpha on hair cards and the like; or 0.</summary>
 	ulong OpacityGuid => 0;
 
 	/// <summary>
 	/// Hair (the material has an anisotropic direction map, "_aniso"). Its bright spec map is a sheen, not a metal colour,
-	/// so it isn't converted to metalness.
+	/// so it isn't used as one.
 	/// </summary>
 	bool IsHair => false;
 
-	/// <summary>Blended over what's behind it (glass, decals), with opacity from the opacity mask or the albedo's alpha.</summary>
+	/// <summary>Blended over what's behind it (glass, decals), premultiplied, with opacity from the opacity mask or the albedo's alpha.</summary>
 	bool IsTranslucent => false;
+
+	/// <summary>Added to the frame (glows, godrays, effect cards).</summary>
+	bool IsAdditive => false;
 
 	/// <summary>Drawn from both sides (cloth, tarps, foliage, thin panels).</summary>
 	bool IsTwoSided => false;
 
+	/// <summary>Depth-biased onto the surface it lies on (decals, posters, painted lines).</summary>
+	bool IsDecal => false;
+
 	/// <summary>c_opacity, the material's opacity scale (1 on most).</summary>
 	float Opacity => 1;
+
+	/// <summary>The linear albedo tint (1, 1, 1 on most).</summary>
+	(float R, float G, float B) AlbedoTint => (1, 1, 1);
+
+	/// <summary>The emissive tint, applied to <see cref="EmissiveGuid"/>.</summary>
+	(float R, float G, float B) EmissiveTint => (1, 1, 1);
+
+	/// <summary>The emissive fades with the opacity (c_useAlphaModulateEmissive, where the shader reads it).</summary>
+	bool AlphaModulatesEmissive => false;
+
+	/// <summary>Where the material's shader samples its albedo, relative to the mesh's first UV set (identity on most).</summary>
+	TextureUvMapping UvTransform => TextureUvMapping.Identity;
+
+	/// <summary>The opacity fade by how edge-on the surface is seen, where the material's shader has one.</summary>
+	(float Exponent, float Inner, float Outer)? AlphaEdgeFade => null;
+
+	/// <summary>The opacity fade by camera distance, saturate(distance * scale + bias), where the material's shader has one.</summary>
+	(float Scale, float Bias)? AlphaDistanceFade => null;
 }
 
 internal static class MaterialSource
@@ -68,16 +101,49 @@ internal static class MaterialSource
 			throw new NotSupportedException( $"{pak.Name} {asset.Guid:X16}: matl v{asset.Version} is not supported." );
 
 		var m = MaterialAsset.Read( pak, asset );
+		(RPak, RPak.Asset)? Lookup( ulong guid ) => mount.TryFindAsset( guid, out var pakName, out var a ) ? (mount.GetPak( pakName ), a) : null;
 		// Slot meanings come from the shader set's texture bindings (shds/shdr are mostly in common.rpak), falling back
 		// to the txtr usage byte and then the default lit order.
-		m.ResolveSlots( guid => mount.TryFindAsset( guid, out var pakName, out var a ) ? (mount.GetPak( pakName ), a) : null );
+		m.ResolveSlots( Lookup );
+		// Blending, culling and decal bias from the material's snapshot; the header flags say the same where it's missing.
+		var state = m.ReadRenderState( Lookup );
+		var blends = state?.Blends ?? m.IsTranslucent;
+		// What the shader set does with the uber constants, from the shaders' code (Apex's shader sets have no names).
+		var use = m.ReadShaderUse( Lookup );
 		// Apex stores gloss, not roughness.
-		return new Adapter( m.Name, m.TextureGuids, m.AlbedoGuid, m.NormalGuid, m.RoughnessOrGlossGuid, true, m.SpecularGuid, m.AmbientOcclusionGuid, m.AlphaTestReference,
-			m.OpacityGuid, m.GetTexture( TextureRole.AnisoSpecDir ) != 0, m.IsTranslucent && !m.IsAlphaTested, m.IsTwoSided, m.Opacity );
+		return new Adapter( m.Name, m.TextureGuids, m.AlbedoGuid, m.NormalGuid, m.RoughnessOrGlossGuid, true, m.SpecularGuid, m.AmbientOcclusionGuid,
+			m.AlphaTestReference, m.OpacityGuid, m.GetTexture( TextureRole.AnisoSpecDir ) != 0, blends && state?.IsAdditive != true,
+			state?.IsTwoSided ?? m.IsTwoSided, m.Opacity )
+		{
+			CavityGuid = m.CavityGuid,
+			EmissiveGuid = m.EmissiveGuid,
+			IsAlphaTested = m.IsAlphaTested,
+			IsAdditive = state?.IsAdditive == true,
+			IsDecal = state?.IsDecal == true,
+			AlbedoTint = m.AlbedoTint,
+			EmissiveTint = m.EmissiveTint,
+			AlphaModulatesEmissive = use.AlphaModulatesEmissive,
+			UvTransform = use.AlbedoUv ?? TextureUvMapping.Identity,
+			AlphaEdgeFade = use.AlphaEdgeFade ? m.AlphaEdgeFade : null,
+			AlphaDistanceFade = use.AlphaDistanceFade ? m.AlphaDistanceFade : null,
+		};
 	}
 
 	/// <summary>A plain <see cref="IMaterialSource"/> holding what <see cref="MaterialAsset"/> read.</summary>
 	public sealed record Adapter( string Name, IReadOnlyList<ulong> TextureGuids, ulong AlbedoGuid, ulong NormalGuid,
 		ulong RoughnessOrGlossGuid, bool IsGloss, ulong SpecularGuid = 0, ulong AmbientOcclusionGuid = 0, float AlphaTestReference = 0,
-		ulong OpacityGuid = 0, bool IsHair = false, bool IsTranslucent = false, bool IsTwoSided = false, float Opacity = 1 ) : IMaterialSource;
+		ulong OpacityGuid = 0, bool IsHair = false, bool IsTranslucent = false, bool IsTwoSided = false, float Opacity = 1 ) : IMaterialSource
+	{
+		public ulong CavityGuid { get; init; }
+		public ulong EmissiveGuid { get; init; }
+		public bool IsAlphaTested { get; init; }
+		public bool IsAdditive { get; init; }
+		public bool IsDecal { get; init; }
+		public (float R, float G, float B) AlbedoTint { get; init; } = (1, 1, 1);
+		public (float R, float G, float B) EmissiveTint { get; init; } = (1, 1, 1);
+		public bool AlphaModulatesEmissive { get; init; }
+		public TextureUvMapping UvTransform { get; init; } = TextureUvMapping.Identity;
+		public (float Exponent, float Inner, float Outer)? AlphaEdgeFade { get; init; }
+		public (float Scale, float Bias)? AlphaDistanceFade { get; init; }
+	}
 }
