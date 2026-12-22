@@ -274,7 +274,7 @@ partial class MapLoader
 				}
 			}
 			BuildEnvironmentMaps( entities, world );
-			BuildExposure( entities, world );
+			BuildExposure( bsp, entities, world );
 			BuildFog( entities, world );
 		}
 		finally
@@ -660,32 +660,91 @@ partial class MapLoader
 	}
 
 	/// <summary>
-	/// The map's auto exposure, from its env_exposure entities, as a scene-wide post process volume (as the Source mount
-	/// builds env_tonemap_controller's). Apex's interiors are lit dimly and brightened by it, by up to auto_max. The last
-	/// master entity (spawnflag 1) is the map's; the others belong to exposure_volume brushes, which are left out.
+	/// The map's auto exposure and color grading as post process volumes (as the Source mounts build theirs): a scene-wide
+	/// one, and one over each exposure_volume brush with the env_exposure it targets. Apex's interiors are lit dimly and
+	/// brightened by the exposure, by up to auto_max. The scene-wide one is the last env_exposure no brush targets, master
+	/// ones (spawnflag 1) first: Skull Town has two, both master; Thunderdome's isn't marked master.
 	/// </summary>
-	static void BuildExposure( IReadOnlyList<IReadOnlyDictionary<string, string>> entities, GameObject world )
+	void BuildExposure( MapAsset bsp, IReadOnlyList<IReadOnlyDictionary<string, string>> entities, GameObject world )
 	{
-		IReadOnlyDictionary<string, string> exposure = null;
+		var named = new Dictionary<string, IReadOnlyDictionary<string, string>>( StringComparer.OrdinalIgnoreCase );
+		var brushes = new List<IReadOnlyDictionary<string, string>>();
 		foreach ( var e in entities )
 		{
-			if ( e.GetValueOrDefault( "classname" ) == "env_exposure" && ((int)EntityNumber( e, "spawnflags" ) & 1) != 0 )
-				exposure = e;
+			var classname = e.GetValueOrDefault( "classname" );
+			if ( classname == "exposure_volume" )
+				brushes.Add( e );
+			else if ( classname == "env_exposure" && e.GetValueOrDefault( "targetname" ) is { Length: > 0 } name )
+				named[name] = e;
 		}
-		if ( exposure is null )
-			return;
-		var go = new GameObject( false, "exposure" ) { Parent = world, IsStatic = true };
+		var targeted = brushes.Select( b => b.GetValueOrDefault( "target" ) ?? "" ).ToHashSet( StringComparer.OrdinalIgnoreCase );
+		var exposure = entities.Where( e => e.GetValueOrDefault( "classname" ) == "env_exposure" && !targeted.Contains( e.GetValueOrDefault( "targetname" ) ?? "" )
+				&& (IsMaster( e ) || string.IsNullOrEmpty( e.GetValueOrDefault( "targetname" ) )) )
+			.OrderBy( IsMaster ).LastOrDefault();
+
+		var grading = FindGrading( entities );
+		if ( exposure is not null || grading is not null )
+			CreateExposure( world, "exposure", exposure, grading, default, new SceneVolume { Type = SceneVolume.VolumeTypes.Infinite }, 0 );
+
+		var models = brushes.Count > 0 ? bsp?.Models ?? [] : [];
+		foreach ( var brush in brushes )
+		{
+			if ( !named.TryGetValue( brush.GetValueOrDefault( "target" ) ?? "", out var local )
+				|| brush.GetValueOrDefault( "model" ) is not { Length: > 1 } model || model[0] != '*'
+				|| !int.TryParse( model.AsSpan( 1 ), out var index ) || (uint)index >= (uint)models.Length )
+				continue;
+			// The brush model's bounds are about the entity's origin. Its shape can be several brushes; this is their box.
+			var bounds = new BBox( ToVector( models[index].Mins ), ToVector( models[index].Maxs ) );
+			CreateExposure( world, $"exposure {brush["target"]}", local, grading, ParseVector( brush.GetValueOrDefault( "origin" ) ),
+				new SceneVolume { Type = SceneVolume.VolumeTypes.Box, Box = bounds }, 1 + (int)EntityNumber( brush, "priority" ) );
+		}
+	}
+
+	/// <summary>A post process volume with an env_exposure's auto exposure (none when null) and the map's color grading.</summary>
+	static void CreateExposure( GameObject world, string name, IReadOnlyDictionary<string, string> exposure, Material grading, Vector3 position, SceneVolume shape, int priority )
+	{
+		var go = new GameObject( false, name ) { Parent = world, WorldPosition = position, IsStatic = true };
 		var volume = go.AddComponent<PostProcessVolume>();
-		volume.SceneVolume = new SceneVolume { Type = SceneVolume.VolumeTypes.Infinite };
+		volume.SceneVolume = shape;
+		volume.Priority = priority;
 		volume.BlendDistance = 0;
 		var tonemapping = go.AddComponent<Tonemapping>();
 		tonemapping.Mode = Tonemapping.TonemappingMode.Linear;
+		tonemapping.CurveMaterial = grading;
+		// The limits are for the game's light, which LightScale scales down: with it divided out, exposed colors are the game's.
 		tonemapping.AutoExposureEnabled = true;
-		tonemapping.MinimumExposure = EntityNumber( exposure, "auto_min", 1 );
-		tonemapping.MaximumExposure = MathF.Max( tonemapping.MinimumExposure, EntityNumber( exposure, "auto_max", 1 ) );
-		tonemapping.ExposureCompensation = EntityNumber( exposure, "auto_compensation" );
-		tonemapping.Rate = EntityNumber( exposure, "auto_speed", 1 );
+		tonemapping.MinimumExposure = (exposure is null ? 1 : EntityNumber( exposure, "auto_min", 1 )) / LightScale;
+		tonemapping.MaximumExposure = MathF.Max( tonemapping.MinimumExposure, (exposure is null ? 1 : EntityNumber( exposure, "auto_max", 1 )) / LightScale );
+		if ( exposure is not null )
+		{
+			tonemapping.ExposureCompensation = EntityStops( exposure, "auto_compensation" );
+			tonemapping.Rate = EntityNumber( exposure, "auto_speed", 1 );
+		}
 		go.Enabled = true;
+	}
+
+	/// <summary>A number in stops, which some maps write with their unit ("-.5ev").</summary>
+	static float EntityStops( IReadOnlyDictionary<string, string> entity, string key )
+	{
+		var text = (entity.GetValueOrDefault( key ) ?? "").Trim();
+		if ( text.EndsWith( "ev", StringComparison.OrdinalIgnoreCase ) )
+			text = text[..^2];
+		return float.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value ) ? value : 0;
+	}
+
+	/// <summary>
+	/// The map's color grading, from its map-wide color_correction entity (no falloff distances; the others
+	/// are for spots like the victory podium). Null, for the engine's own curve, when it has none.
+	/// </summary>
+	Material FindGrading( IReadOnlyList<IReadOnlyDictionary<string, string>> entities )
+	{
+		foreach ( var e in entities )
+		{
+			if ( e.GetValueOrDefault( "classname" ) == "color_correction" && EntityNumber( e, "minfalloff" ) < 0
+				&& EntityNumber( e, "maxfalloff" ) < 0 && e.GetValueOrDefault( "filename" ) is { } file )
+				return GradingLoader.Find( Host, file );
+		}
+		return null;
 	}
 
 	/// <summary>
@@ -699,15 +758,15 @@ partial class MapLoader
 		{
 			if ( e.GetValueOrDefault( "classname" ) != "env_fog_controller" || EntityNumber( e, "fogenable", 1 ) == 0 )
 				continue;
-			if ( controller is null || IsMasterFog( e ) && !IsMasterFog( controller )
-				|| IsMasterFog( e ) == IsMasterFog( controller ) && EntityNumber( e, "foghalfdisttop" ) > EntityNumber( controller, "foghalfdisttop" ) )
+			if ( controller is null || IsMaster( e ) && !IsMaster( controller )
+				|| IsMaster( e ) == IsMaster( controller ) && EntityNumber( e, "foghalfdisttop" ) > EntityNumber( controller, "foghalfdisttop" ) )
 				controller = e;
 		}
 		if ( controller is not null )
 			CreateFog( controller, world );
 	}
 
-	static bool IsMasterFog( IReadOnlyDictionary<string, string> entity ) => ((int)EntityNumber( entity, "spawnflags" ) & 1) != 0;
+	static bool IsMaster( IReadOnlyDictionary<string, string> entity ) => ((int)EntityNumber( entity, "spawnflags" ) & 1) != 0;
 
 	static float EntityNumber( IReadOnlyDictionary<string, string> entity, string key, float fallback = 0 ) =>
 		float.TryParse( entity.GetValueOrDefault( key ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value ) ? value : fallback;

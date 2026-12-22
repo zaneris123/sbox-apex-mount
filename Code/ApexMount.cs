@@ -200,6 +200,8 @@ public sealed class GameMount : BaseGameMount
 			context.AddError( $"Materials and textures were not registered: {e.Message}" );
 		}
 
+		GradingLoader.Register( this, context );
+
 		try
 		{
 			MapRegistration.Register( this, context );
@@ -760,6 +762,13 @@ public sealed class GameMount : BaseGameMount
 		path = path.Replace( '\\', '/' );
 		return _fileSystem is not null && _fileSystem.FileExists( path ) ? _fileSystem.OpenRead( path ) : null;
 	}
+
+	/// <summary>Whether the install folder has a file.</summary>
+	internal bool GameFileExists( string path ) => _fileSystem is not null && _fileSystem.FileExists( path );
+
+	/// <summary>The files in one of the install's folders that match a pattern; none when the folder isn't there.</summary>
+	internal IEnumerable<string> FindGameFiles( string directory, string pattern ) =>
+		_fileSystem is not null && _fileSystem.DirectoryExists( directory ) ? _fileSystem.FindFile( directory, pattern ) : [];
 
 	/// <summary>
 	/// One pak, read through s&amp;box's file system (System.IO.File is not on the whitelist). The streams stay open

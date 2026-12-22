@@ -39,6 +39,8 @@ were tested, and there will be rough edges.
   so on are game code, left to whoever uses the map. Map scenes keep s&box's generated navmesh but without its
   automatic jump and drop links: a battle royale map makes tens of thousands, which stall the editor. Turn the
   scene's navmesh GenerateLinks setting on to have them.
+- **Color grading**: the game's grading tables as materials (`mount://apex/materials/correction/<name>.vmat`) for a
+  Tonemapping component's curve material. Map scenes use their own, with the map's auto exposure settings.
 - **Patches**: paks are read as the game has them, with their newest patch applied.
 
 ## What it doesn't do (yet)
