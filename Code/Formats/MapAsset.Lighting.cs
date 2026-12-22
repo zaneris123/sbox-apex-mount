@@ -20,14 +20,16 @@ namespace ApexMount.Formats;
 /// u8 light weights at 32, four int16 light slots at 36). The 23,076 references in 0x68 name probes up to 44,114, and
 /// the lump holds exactly 44,115 records of 44 bytes.</item>
 /// <item>0x68 light probe references, 20 bytes: position, probe index, a u32 that isn't needed here.</item>
+/// <item>0x69 real-time light lightmap, per page Titanfall 2's packed light IDs (4 bytes a texel: a page in the top byte, four
+/// 6-bit slots below, 63 empty) followed by the four lights' baked visibilities, which Apex block-compresses where Titanfall 2
+/// stores RGBA8: two BC5 planes, slots 0 and 1 then slots 2 and 3 (Skull Town: 640 * 568 * 6 bytes exactly). Read that way
+/// every texel listing no light in a slot decodes to 0 there, and texels listing one average 0.55 to 0.79.</item>
+/// <item>0x7A real-time light table, u16 world light indices, 63 a page: page * 63 + slot. Skull Town's 189 entries; the 160
+/// its texels use are all spot lights.</item>
 /// </list>
 /// <para>
-/// Not read: 0x61 (2 bytes a texel of what looks like block-compressed data, unknown), and the real-time light lightmap.
-/// 0x69's first plane is Titanfall 2's packed light IDs (a page in the top byte, four 6-bit slots, 63 empty; 0x7A's 189
-/// u16 are three pages of 63 world lights), but where Titanfall 2 follows it with a 4 byte visibility per texel, Apex has
-/// 2 bytes, which don't line up with the IDs (texels listing lights mostly read 0, texels listing none mostly don't), so
-/// that half can't be decoded with confidence. 0x2A cubemaps (24 bytes: int3 origin, index, a u64 that looks like a
-/// texture GUID) aren't needed: reflections are rendered by the engine's probes.
+/// Not read: 0x61 (2 bytes a texel of what looks like block-compressed data, unknown). 0x2A cubemaps (24 bytes: int3
+/// origin, index, a u64 that looks like a texture GUID) aren't needed: reflections are rendered by the engine's probes.
 /// </para>
 /// </summary>
 public sealed partial class MapAsset
@@ -75,6 +77,45 @@ public sealed partial class MapAsset
 				BinaryPrimitives.ReadUInt16LittleEndian( s[6..] ) );
 		}
 		return r;
+	}
+
+	/// <summary>One page of the real-time light lightmap: each texel's packed light IDs, and two BC5 visibility planes.</summary>
+	public sealed record RealTimeLightPage( int Width, int Height, byte[] Ids, byte[] Visibility01, byte[] Visibility23 );
+
+	/// <summary>
+	/// The real-time light lightmap pages (lump 0x69), in header order: per page the light IDs, 4 bytes a texel, then the
+	/// visibilities of slots 0 and 1 and of slots 2 and 3, each a BC5 texture of the page's size. Pages the lump is too
+	/// short for are left off. Not cached: the loader makes textures of them once.
+	/// </summary>
+	public RealTimeLightPage[] ReadRealTimeLightPages()
+	{
+		var headers = LightmapHeaders;
+		if ( headers.Length == 0 || !TryGetLump( LumpLightmapDataRealTimeLights, out var data ) || data is null )
+			return [];
+		var pages = new List<RealTimeLightPage>( headers.Length );
+		var offset = 0;
+		foreach ( var header in headers )
+		{
+			var ids = header.Width * header.Height * 4;
+			var plane = (header.Width + 3) / 4 * ((header.Height + 3) / 4) * 16;
+			if ( ids <= 0 || offset + ids + plane * 2 > data.Length )
+				break;
+			pages.Add( new RealTimeLightPage( header.Width, header.Height, data.AsSpan( offset, ids ).ToArray(),
+				data.AsSpan( offset + ids, plane ).ToArray(), data.AsSpan( offset + ids + plane, plane ).ToArray() ) );
+			offset += ids + plane * 2;
+		}
+		return pages.ToArray();
+	}
+
+	/// <summary>The real-time light table (lump 0x7A): the world light each page's 63 slots mean; empty when there's none.</summary>
+	public ushort[] ReadRealTimeLightTable()
+	{
+		if ( !TryGetLump( LumpLightmapRealTimeLightPages, out var d ) || d is null )
+			return [];
+		var table = new ushort[d.Length / 2];
+		for ( var i = 0; i < table.Length; i++ )
+			table[i] = BinaryPrimitives.ReadUInt16LittleEndian( d.AsSpan( i * 2 ) );
+		return table;
 	}
 
 	/// <summary>

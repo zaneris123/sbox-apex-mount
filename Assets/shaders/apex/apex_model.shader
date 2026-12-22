@@ -57,6 +57,7 @@ public struct ApexModel : ISurface
 	// s&box's shadowed directional light, as it is the game's shadow-mapped sun.
 	[Srgb( false )] Texture2D R2RealTimeLightIds;
 	[Srgb( false )] Texture2D R2RealTimeLightVisibility;
+	[Srgb( false )] Texture2D R2RealTimeLightVisibility23;
 	[Srgb( false )] Texture2D R2WorldLights;
 
 	[Feature, AlphaTest] bool AlphaTest;
@@ -198,7 +199,9 @@ public struct ApexModel : ISurface
 			return 0; // a page without real-time lights keeps the default texture
 		int2 texel = int2( lightmapUv * float2( size ) );
 		uint4 indices = (uint4)round( R2RealTimeLightIds.Load( int3( texel, 0 ) ) * 65535.0 );
-		float4 visibility = R2RealTimeLightVisibility.SampleLevel( LightmapSampler, lightmapUv, 0 );
+		// Apex stores the four visibilities as two BC5 textures, slots 0 and 1 then 2 and 3 (Titanfall 2: one RGBA8)
+		float4 visibility = float4( R2RealTimeLightVisibility.SampleLevel( LightmapSampler, lightmapUv, 0 ).rg,
+			R2RealTimeLightVisibility23.SampleLevel( LightmapSampler, lightmapUv, 0 ).rg );
 		float3 total = 0;
 		[unroll]
 		for ( int slot = 0; slot < 4; slot++ )
