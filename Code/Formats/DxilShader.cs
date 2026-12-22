@@ -8,9 +8,12 @@ namespace ApexMount.Formats;
 
 /// <summary>
 /// Where a shader samples a material texture, as an affine function of the mesh's first UV set and the game time:
-/// <c>u' = Xx * u + Xy * v + Tx + ScrollX * time</c>, <c>v' = Yx * u + Yy * v + Ty + ScrollY * time</c>.
+/// <c>u' = Xx * u + Xy * v + Tx + ScrollX * time</c>, <c>v' = Yx * u + Yy * v + Ty + ScrollY * time</c>. When
+/// <paramref name="World"/> is set, (u, v) is the world position's (x, y) instead: terrain projected from above, whose
+/// meshes carry no texture UVs.
 /// </summary>
-public readonly record struct TextureUvMapping( float Xx, float Xy, float Yx, float Yy, float Tx, float Ty, float ScrollX, float ScrollY )
+public readonly record struct TextureUvMapping( float Xx, float Xy, float Yx, float Yy, float Tx, float Ty, float ScrollX, float ScrollY,
+	bool World = false )
 {
 	/// <summary>The mesh's UVs as they are.</summary>
 	public static readonly TextureUvMapping Identity = new( 1, 0, 0, 1, 0, 0, 0, 0 );
@@ -19,7 +22,7 @@ public readonly record struct TextureUvMapping( float Xx, float Xy, float Yx, fl
 	public bool Scrolls => ScrollX != 0 || ScrollY != 0;
 
 	/// <summary>Within a small tolerance of <see cref="Identity"/>.</summary>
-	public bool IsIdentity => Near( Xx, 1 ) && Near( Xy, 0 ) && Near( Yx, 0 ) && Near( Yy, 1 ) && Near( Tx, 0 ) && Near( Ty, 0 ) && !Scrolls;
+	public bool IsIdentity => !World && Near( Xx, 1 ) && Near( Xy, 0 ) && Near( Yx, 0 ) && Near( Yy, 1 ) && Near( Tx, 0 ) && Near( Ty, 0 ) && !Scrolls;
 
 	static bool Near( float a, float b ) => Math.Abs( a - b ) < 1e-5f;
 }
@@ -38,7 +41,7 @@ public readonly record struct TextureUvMapping( float Xx, float Xy, float Yx, fl
 public sealed class DxilShader
 {
 	/// <summary>Graph node kinds.</summary>
-	internal enum Kind : byte { Unknown, Constant, Input, UberConstant, Time, Binary, Cast, Compare, Select, Phi, DxOp }
+	internal enum Kind : byte { Unknown, Constant, Input, UberConstant, Time, Binary, Cast, Compare, Select, Phi, DxOp, CameraOrigin }
 
 	/// <summary>Result type classes: floats, integers of a width, or anything else.</summary>
 	internal enum ValueType : byte { Other, F16, F32, F64, I1, I8, I16, I32, I64 }
@@ -62,6 +65,12 @@ public sealed class DxilShader
 
 	/// <summary>Byte offsets into <c>CBufUberStaticSingular</c> that the code reads.</summary>
 	public HashSet<int> UberOffsetsRead { get; } = new();
+
+	/// <summary>
+	/// The pixel shader's z-up blend (its second layer goes where the surface faces up, c_zUpBlending*) takes the
+	/// normal-mapped normal, not only the mesh's: what it subtracts c_zUpBlendingMin from depends on a texture sample.
+	/// </summary>
+	public bool ZUpBlendUsesNormalMap { get; private set; }
 
 	/// <summary>True for a pixel shader (program kind 0), false for a vertex shader.</summary>
 	public bool IsPixelShader { get; private set; }
@@ -645,6 +654,38 @@ public sealed class DxilShader
 					&& srv.Register < MaterialRegisters )
 					samples.Add( (srv.Register, v.Operands[3], v.Operands[4]) );
 			}
+			// The z-up blend's (normal.z - c_zUpBlendingMin): does the normal come from a texture?
+			bool IsZUpMin( int id ) => id >= 0 && id < _values.Count && _values[id] is { Code: 26, Sub: 3 } e && e.Operands[0] is var row && row >= 0
+				&& row < _values.Count && _values[row] is var load && IsDxOp( load ) && OpCode( load ) == 59 && IsUber( load.Operands[1] )
+				&& ConstArg( load, 2 ) == MaterialAsset.ZUpBlendMinOffset / 16;
+			bool DependsOnSample( int root )
+			{
+				var seen = new HashSet<int>();
+				var pending = new Stack<int>( [root] );
+				while ( pending.Count > 0 )
+				{
+					var id = pending.Pop();
+					if ( id < 0 || id >= _values.Count || !seen.Add( id ) )
+						continue;
+					var v = _values[id];
+					if ( v.IsConstant )
+						continue;
+					if ( IsDxOp( v ) && OpCode( v ) is >= 60 and <= 65 )
+						return true;
+					if ( v.Code is 16 or 2 or 3 or 9 or 28 or 29 || IsDxOp( v ) && OpCode( v ) is not (59 or 4 or 57) )
+						foreach ( var o in v.Operands ) pending.Push( o );
+					else if ( v.Code == 26 )
+						pending.Push( v.Operands[0] );
+				}
+				return false;
+			}
+			foreach ( var v in _values )
+				if ( v.Code == 2 && v.Sub == 1 && v.Operands.Length > 1 && IsZUpMin( v.Operands[1] ) && DependsOnSample( v.Operands[0] ) )
+				{
+					shader.ZUpBlendUsesNormalMap = true;
+					break;
+				}
+
 			// StoreOutput (opcode 5: output id, row, column, value) returns nothing, so it's kept apart from the values.
 			foreach ( var (callee, args) in _voidCalls )
 			{
@@ -720,6 +761,8 @@ public sealed class DxilShader
 							var offset = (int)row * 16 + v.Sub * 4;
 							if ( IsUber( agg.Operands[1] ) ) { shader.Kinds[i] = Kind.UberConstant; shader.Immediates[i] = offset; continue; }
 							if ( IsCamera( agg.Operands[1] ) && offset == 12 ) { shader.Kinds[i] = Kind.Time; continue; }
+							// c_cameraOrigin: what camera-relative positions are made world positions with
+							if ( IsCamera( agg.Operands[1] ) && offset is 0 or 4 or 8 ) { shader.Kinds[i] = Kind.CameraOrigin; shader.Immediates[i] = offset / 4; continue; }
 						}
 						shader.Kinds[i] = Kind.Unknown;
 						continue;
@@ -785,8 +828,10 @@ public sealed class DxilShader
 /// <summary>
 /// Evaluates a <see cref="DxilShader"/> pair's texture coordinates with a material's uber constants, at a few mesh UVs
 /// and times, and fits <see cref="TextureUvMapping"/> to the result. Anything the coordinates depend on besides the
-/// mesh UV, the material's constants and c_gameTime (world position, other textures, instance data, branches on
-/// unknown values) makes the answer unknown, as does a result that isn't affine (a rotation that turns with time).
+/// mesh UV, the material's constants and c_gameTime (other textures, instance data, branches on unknown values) makes
+/// the answer unknown, as does a result that isn't affine (a rotation that turns with time). Coordinates that aren't the
+/// mesh UV's are tried as the world position's: an interpolant the pixel shader adds c_cameraOrigin to (Respawn's
+/// world-projected terrain), which must give an affine function of world x and y that doesn't change with z.
 /// </summary>
 public static class ShaderUvEvaluator
 {
@@ -801,7 +846,7 @@ public static class ShaderUvEvaluator
 		TextureUvMapping? result = null;
 		foreach ( var (u, v) in samples )
 		{
-			var m = Fit( vertex, pixel, u, v, constants );
+			var m = Fit( vertex, pixel, u, v, constants ) ?? WorldFit( pixel, u, v, constants );
 			if ( m == null || ( result is { } r && !Same( r, m.Value ) ) )
 				return null;
 			result ??= m;
@@ -842,6 +887,54 @@ public static class ShaderUvEvaluator
 		return m;
 	}
 
+	/// <summary>
+	/// The coordinates as an affine function of the world position's x and y (and time), for a pixel shader that samples at
+	/// an interpolant plus c_cameraOrigin: each TEXCOORD interpolant is tried as the camera-relative position. The camera
+	/// is moved between checks, so only coordinates that cancel it out (a world position) fit.
+	/// </summary>
+	static TextureUvMapping? WorldFit( DxilShader pixel, int uNode, int vNode, byte[] constants )
+	{
+		var interpolants = new HashSet<int>();
+		for ( var i = 0; i < pixel.Kinds.Length; i++ )
+		{
+			if ( pixel.Kinds[i] == DxilShader.Kind.Input && pixel.InputNames[i] == "TEXCOORD" )
+				interpolants.Add( (int)( pixel.Immediates[i] >> 8 ) );
+		}
+		foreach ( var index in interpolants )
+		{
+			(double U, double V)? At( double x, double y, double z, double t, double camera )
+			{
+				double[] cam = [camera, -2 * camera, 0.5 * camera];
+				double[] world = [x, y, z];
+				var ps = new Evaluation( pixel, constants, t, ( name, i, component ) =>
+					name == "TEXCOORD" && i == index && component < 3 ? world[component] - cam[component] : null, c => c < 3 ? cam[c] : null );
+				return ps.Get( uNode ) is double a && ps.Get( vNode ) is double b ? (a, b) : null;
+			}
+
+			if ( At( 0, 0, 0, 0, 1000 ) is not { } o || At( 1, 0, 0, 0, 1000 ) is not { } dx || At( 0, 1, 0, 0, 1000 ) is not { } dy
+				|| At( 0, 0, 0, 1, 1000 ) is not { } dt )
+				continue;
+			var m = new TextureUvMapping( (float)( dx.U - o.U ), (float)( dy.U - o.U ), (float)( dx.V - o.V ), (float)( dy.V - o.V ),
+				(float)o.U, (float)o.V, (float)( dt.U - o.U ), (float)( dt.V - o.V ), World: true );
+			if ( m.Xx == 0 && m.Xy == 0 || m.Yx == 0 && m.Yy == 0 )
+				continue;
+			var fits = true;
+			foreach ( var (x, y, z, t, camera) in new[] { (370.0, -610.0, 0.0, 0.0, 1000.0), (0.0, 0.0, 900.0, 0.0, 1000.0), (0.0, 0.0, 0.0, 0.0, -3500.0),
+				(800.0, 300.0, -250.0, 1.7, 77.0) } )
+			{
+				if ( At( x, y, z, t, camera ) is not { } p || !Near( p.U, m.Xx * x + m.Xy * y + m.Tx + m.ScrollX * t )
+					|| !Near( p.V, m.Yx * x + m.Yy * y + m.Ty + m.ScrollY * t ) )
+				{
+					fits = false;
+					break;
+				}
+			}
+			if ( fits )
+				return m;
+		}
+		return null;
+	}
+
 	/// <summary>One evaluation of a graph: every node's value, or null where it isn't known.</summary>
 	sealed class Evaluation
 	{
@@ -849,15 +942,17 @@ public static class ShaderUvEvaluator
 		readonly byte[] _constants;
 		readonly double _time;
 		readonly Func<string, int, int, double?> _input;
+		readonly Func<int, double?> _camera;
 		readonly double?[] _values;
 		readonly byte[] _state; // 0 not yet, 1 done, 2 in progress
 
-		public Evaluation( DxilShader shader, byte[] constants, double time, Func<string, int, int, double?> input )
+		public Evaluation( DxilShader shader, byte[] constants, double time, Func<string, int, int, double?> input, Func<int, double?> camera = null )
 		{
 			_s = shader;
 			_constants = constants;
 			_time = time;
 			_input = input;
+			_camera = camera;
 			_values = new double?[shader.Kinds.Length];
 			_state = new byte[shader.Kinds.Length];
 		}
@@ -929,6 +1024,8 @@ public static class ShaderUvEvaluator
 				}
 				case DxilShader.Kind.Time:
 					return _time;
+				case DxilShader.Kind.CameraOrigin:
+					return _camera?.Invoke( (int)_s.Immediates[node] );
 				case DxilShader.Kind.Input:
 				{
 					var key = _s.Immediates[node];

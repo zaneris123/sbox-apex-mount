@@ -24,7 +24,7 @@ struct ApexRead
 
 // The mesh's own vertex colour (COLOR0), read from its vertex buffer as vertex_color.shader reads it. Map world meshes
 // carry Respawn's per-vertex colour (MapLoader writes it), whose alpha fades blend layers, drips and bolt decals into the
-// surface beneath. Model meshes have none, which the engine reads as (0, 0, 0, 1): no fade.
+// surface beneath. Model meshes carry theirs too (ModelLoader), opaque white where the model has none: no fade.
 public struct ApexMeshColor
 {
 	public float4 Color : COLOR0;
@@ -45,6 +45,14 @@ public struct ApexModel : ISurface
 	[Srgb( false )] Texture2D Cavity;
 	[Srgb] Texture2D Emissive;
 	[Srgb( false )] Texture2D Opacity;
+
+	// A blend material's second layer ("_bm"), and the mask that blends it in with the mesh's vertex alpha or slope
+	[Srgb] Texture2D Color2;
+	[Srgb( false )] Texture2D Normal2;
+	[Srgb( false )] Texture2D Gloss2;
+	[Srgb] Texture2D Specular2;
+	[Srgb( false )] Texture2D Occlusion2;
+	[Srgb( false )] Texture2D LayerBlend;
 
 	// Baked sky lightmap (rBSP lump 0x62): colour with an RGBM-style scale in alpha, and a world-space dominant direction
 	// whose length is its strength. Decoded as the game's world shaders do.
@@ -84,19 +92,85 @@ public struct ApexModel : ISurface
 	float3 R2AlphaDistanceFade = float3( 0, 1, 0 );        // scale, bias, enabled
 	float4 R2UvRotScale = float4( 1, 0, 0, 1 );            // c_uv1RotScaleX, c_uv1RotScaleY
 	float3 R2UvTranslate;                                  // c_uv1Translate, 1 when it's a scroll rate
+	float R2WorldUv;                                       // 1: the transform takes the world position's xy (terrain)
+	float R2LayerBlend;                                    // LayerBlendMode: 0 none, 1 vertex alpha, 2 z-up, 3 z-up normal-mapped
+	float3 R2ZUpBlend = float3( 1, 0, 1 );                 // z-up blend's normal.z max and min, scale (c_zUpBlending*)
+	float4 R2Layer2Tint = float4( 1, 1, 1, 0 );            // the second layer's albedo tint, c_layerBlendRamp
+	float4 R2Layer2UvRotScale = float4( 1, 0, 0, 1 );      // where the second layer is sampled, as R2Uv*
+	float3 R2Layer2UvTranslate;
+	float R2Layer2WorldUv;
+	float4 R2BlendUvRotScale = float4( 1, 0, 0, 1 );       // where the blend mask is sampled, as R2Uv*
+	float3 R2BlendUvTranslate;
+	float R2BlendWorldUv;
+
+	// A texture set's coordinates: the mesh UV, or for world-projected terrain the world position seen from above (its
+	// meshes carry no texture UVs), through the shader's transform, scrolling with time for "Uv1at" shaders
+	float2 MapUv( SurfaceInput<Varyings> i, float4 rotScale, float3 translate, float world )
+	{
+		float2 uv = world > 0.5 ? i.Position.xy : i.Uv;
+		return float2( dot( uv, rotScale.xy ), dot( uv, rotScale.zw ) ) + translate.xy * ( translate.z > 0.5 ? i.Time : 1.0 );
+	}
+
+	// A BC5 tangent-space normal in the world, in the frame its texture set is laid on: the mesh's tangents, or for
+	// world-projected terrain the world directions u and v grow in (the transform's inverse), laid onto the surface
+	float3 WorldNormal( SurfaceInput<Varyings> i, float2 xy, float4 rotScale, float world )
+	{
+		// The tools' Source tangent space has positive Y down
+		float3 tangentNormal = float3( xy.x, -xy.y, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) );
+		float3 tangentU = i.TangentU;
+		float3 tangentV = i.TangentV;
+		if ( world > 0.5 )
+		{
+			float det = rotScale.x * rotScale.w - rotScale.y * rotScale.z;
+			float3 du = float3( rotScale.w, -rotScale.z, 0 ) / det;
+			float3 dv = float3( -rotScale.y, rotScale.x, 0 ) / det;
+			tangentU = du - i.Normal * dot( i.Normal, du );
+			tangentV = dv - i.Normal * dot( i.Normal, dv );
+		}
+		return normalize( tangentNormal.x * normalize( tangentU ) + tangentNormal.y * normalize( tangentV ) + tangentNormal.z * i.Normal );
+	}
+
+	// How much of the second layer shows, by the game's shaders' blend: a the vertex alpha or z-up strength, mask the blend
+	// texture
+	float LayerAmount( float a, float mask )
+	{
+		return saturate( a + R2Layer2Tint.w * ( mask + a - 1.0 ) );
+	}
+
+	// A z-up blend's strength where the surface's normal has this z
+	float ZUpStrength( float z )
+	{
+		return saturate( ( z - R2ZUpBlend.y ) / ( R2ZUpBlend.x - R2ZUpBlend.y ) ) * R2ZUpBlend.z;
+	}
 
 	ApexRead Read( SurfaceInput<Varyings> i )
 	{
 		ApexRead r;
-		// The material's UV transform, scrolling with time for "Uv1at" shaders; the emissive texture keeps the mesh's UVs
-		r.Uv = float2( dot( i.Uv, R2UvRotScale.xy ), dot( i.Uv, R2UvRotScale.zw ) )
-			+ R2UvTranslate.xy * ( R2UvTranslate.z > 0.5 ? i.Time : 1.0 );
+		// The material's UV transform; the emissive texture keeps the mesh's UVs
+		r.Uv = MapUv( i, R2UvRotScale, R2UvTranslate, R2WorldUv );
 		float4 color = i.Sample( Color, r.Uv );
 		color.rgb *= R2AlbedoTint.rgb;
 		float2 xy = i.Sample( Normal, r.Uv ).rg * 2.0 - 1.0;
 		float gloss = i.Sample( Gloss, r.Uv ).r;
 		float3 specular = i.Sample( Specular, r.Uv ).rgb;
 		r.Occlusion = i.Sample( Occlusion, r.Uv ).r * i.Sample( Cavity, r.Uv ).r;
+		r.Normal = WorldNormal( i, xy, R2UvRotScale, R2WorldUv );
+
+		// Blend materials mix a second layer over the first, every texture alike
+		if ( R2LayerBlend > 0.5 )
+		{
+			float mask = i.Sample( LayerBlend, MapUv( i, R2BlendUvRotScale, R2BlendUvTranslate, R2BlendWorldUv ) ).r;
+			float2 uv2 = MapUv( i, R2Layer2UvRotScale, R2Layer2UvTranslate, R2Layer2WorldUv );
+			float3 normal2 = WorldNormal( i, i.Sample( Normal2, uv2 ).rg * 2.0 - 1.0, R2Layer2UvRotScale, R2Layer2WorldUv );
+			float blend = LayerAmount( R2LayerBlend > 1.5 ? ZUpStrength( normalize( i.Normal ).z ) : i.Varyings.Color.a, mask );
+			if ( R2LayerBlend > 2.5 )
+				blend = LayerAmount( ZUpStrength( lerp( r.Normal.z, normal2.z, blend ) ), mask );
+			color.rgb = lerp( color.rgb, i.Sample( Color2, uv2 ).rgb * R2Layer2Tint.rgb, blend );
+			gloss = lerp( gloss, i.Sample( Gloss2, uv2 ).r, blend );
+			specular = lerp( specular, i.Sample( Specular2, uv2 ).rgb, blend );
+			r.Occlusion = lerp( r.Occlusion, i.Sample( Occlusion2, uv2 ).r, blend );
+			r.Normal = normalize( lerp( r.Normal, normal2, blend ) );
+		}
 		r.Emissive = i.Sample( Emissive, i.Uv ).rgb * R2EmissiveTint.rgb;
 		float opacity = ( UseColorAlpha > 0.5 ? color.a : 1.0 ) * i.Sample( Opacity, r.Uv ).r * R2AlbedoTint.a;
 		// A blended surface fades by its mesh's vertex alpha (the world's overlays); opaque and cut-out ones don't
@@ -122,9 +196,6 @@ public struct ApexModel : ISurface
 		r.Metalness = saturate( ( max( specular.r, max( specular.g, specular.b ) ) - 0.25 ) / 0.35 ) * saturate( 1.5 - 3.0 * albedoLuminance );
 		r.Color = color.rgb;
 		r.Roughness = saturate( 1.0 - gloss );
-		// The tools' Source tangent space has positive Y down
-		float3 tangentNormal = float3( xy.x, -xy.y, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) );
-		r.Normal = normalize( tangentNormal.x * normalize( i.TangentU ) + tangentNormal.y * normalize( i.TangentV ) + tangentNormal.z * i.Normal );
 		r.Albedo = lerp( color.rgb, specular, r.Metalness );
 		return r;
 	}

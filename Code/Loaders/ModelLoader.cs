@@ -360,7 +360,8 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 			var normal = data.Normals is { } n && n.Length > i ? n[i] : Vector3.Up;
 			var uv = data.Uv0 is { } uv0 && uv0.Length > i ? uv0[i] : Vector2.Zero;
 			GetBlendWeights( data, i, boneCount, out var blendIndices, out var blendWeights );
-			vertices[i] = new SkinnedVertex( data.Positions[i], normal, tangents[i], uv, blendIndices, blendWeights );
+			var color = data.Colors is { } c && c.Length >= i * 4 + 4 ? new Color32( c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3] ) : Color32.White;
+			vertices[i] = new SkinnedVertex( data.Positions[i], normal, tangents[i], uv, blendIndices, blendWeights, color );
 		}
 		return vertices;
 	}
@@ -472,10 +473,10 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 			var t = new Vector4( tangent.x, tangent.y, tangent.z, 1 );
 			var index = new Color32( 0, 0, 0, 0 );
 			var weight = new Color32( 255, 0, 0, 0 );
-			vertices.Add( new SkinnedVertex( a, normal, t, new Vector2( 0, 0 ), index, weight ) );
-			vertices.Add( new SkinnedVertex( b, normal, t, new Vector2( 1, 0 ), index, weight ) );
-			vertices.Add( new SkinnedVertex( c, normal, t, new Vector2( 1, 1 ), index, weight ) );
-			vertices.Add( new SkinnedVertex( d, normal, t, new Vector2( 0, 1 ), index, weight ) );
+			vertices.Add( new SkinnedVertex( a, normal, t, new Vector2( 0, 0 ), index, weight, Color32.White ) );
+			vertices.Add( new SkinnedVertex( b, normal, t, new Vector2( 1, 0 ), index, weight, Color32.White ) );
+			vertices.Add( new SkinnedVertex( c, normal, t, new Vector2( 1, 1 ), index, weight, Color32.White ) );
+			vertices.Add( new SkinnedVertex( d, normal, t, new Vector2( 0, 1 ), index, weight, Color32.White ) );
 			// Counter-clockwise seen from outside (s&box's front face).
 			indices.AddRange( [start, start + 1, start + 2, start, start + 2, start + 3] );
 		}
@@ -493,7 +494,7 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 	/// The Source mount's skinned model vertex (Model.Geometry.cs). Its [StructLayout( LayoutKind.Sequential )] is left out:
 	/// that attribute isn't on the whitelist, and sequential is a struct's default layout anyway.
 	/// </summary>
-	public struct SkinnedVertex( Vector3 position, Vector3 normal, Vector4 tangent, Vector2 texcoord, Color32 blendIndices, Color32 blendWeights )
+	public struct SkinnedVertex( Vector3 position, Vector3 normal, Vector4 tangent, Vector2 texcoord, Color32 blendIndices, Color32 blendWeights, Color32 color )
 	{
 		[VertexLayout.Position]
 		public Vector3 position = position;
@@ -513,6 +514,9 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 		[VertexLayout.BlendWeight]
 		public Color32 blendWeights = blendWeights;
 
+		[VertexLayout.Color]
+		public Color32 color = color;
+
 		public static readonly VertexAttribute[] Layout =
 		[
 			new( VertexAttributeType.Position, VertexAttributeFormat.Float32, 3 ),
@@ -520,7 +524,8 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 			new( VertexAttributeType.Tangent, VertexAttributeFormat.Float32, 4 ),
 			new( VertexAttributeType.TexCoord, VertexAttributeFormat.Float32, 2 ),
 			new( VertexAttributeType.BlendIndices, VertexAttributeFormat.UInt8, 4 ),
-			new( VertexAttributeType.BlendWeights, VertexAttributeFormat.UInt8, 4 )
+			new( VertexAttributeType.BlendWeights, VertexAttributeFormat.UInt8, 4 ),
+			new( VertexAttributeType.Color, VertexAttributeFormat.UInt8, 4 )
 		];
 	}
 }

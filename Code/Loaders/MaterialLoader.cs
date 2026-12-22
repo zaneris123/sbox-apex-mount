@@ -52,11 +52,26 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		return new Prepared( source );
 	}
 
+	/// <summary>
+	/// Sets where a texture set is sampled (g_vR2{set}UvRotScale, g_vR2{set}UvTranslate, g_flR2{set}WorldUv), left at the
+	/// shader's identity defaults when it's the mesh UV as it is.
+	/// </summary>
+	static void SetUv( Material material, string set, TextureUvMapping uv )
+	{
+		if ( uv.IsIdentity )
+			return;
+		material.Set( $"g_vR2{set}UvRotScale", new Vector4( uv.Xx, uv.Xy, uv.Yx, uv.Yy ) );
+		material.Set( $"g_vR2{set}UvTranslate", uv.Scrolls ? new Vector3( uv.ScrollX, uv.ScrollY, 1 ) : new Vector3( uv.Tx, uv.Ty, 0 ) );
+		if ( uv.World )
+			material.Set( $"g_flR2{set}WorldUv", 1 );
+	}
+
 	/// <summary>The textures a material binds; see <see cref="Finish"/>.</summary>
 	static ulong[] Textures( IMaterialSource s ) =>
 	[
 		s.AlbedoGuid, s.NormalGuid, s.RoughnessOrGlossGuid, s.IsHair ? 0 : s.SpecularGuid, s.AmbientOcclusionGuid, s.CavityGuid,
-		s.EmissiveGuid, s.OpacityGuid,
+		s.EmissiveGuid, s.OpacityGuid, s.SecondLayer?.AlbedoGuid ?? 0, s.SecondLayer?.NormalGuid ?? 0, s.SecondLayer?.GlossGuid ?? 0,
+		s.SecondLayer?.SpecularGuid ?? 0, s.SecondLayer?.AmbientOcclusionGuid ?? 0, s.SecondLayer?.BlendMaskGuid ?? 0,
 	];
 
 	/// <summary>
@@ -96,11 +111,25 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		// Where the shader samples the albedo, read from its code; the shader moves every texture but the emissive by it,
 		// as Facepunch's does for Titanfall 2's "Uv1" shader sets. It takes a fixed offset or a scroll rate, not both: a
 		// scrolling texture's fixed offset only shifts its phase.
-		var uv = source.UvTransform;
-		if ( !uv.IsIdentity )
+		SetUv( material, "", source.UvTransform );
+
+		// A blend material's second layer, mixed over the first by the blend mask and its mode. Each layer
+		// and the mask are sampled where the shader samples them (world-projected terrain, a tiled mask, ...).
+		if ( source.SecondLayer is { } layer )
 		{
-			material.Set( "g_vR2UvRotScale", new Vector4( uv.Xx, uv.Xy, uv.Yx, uv.Yy ) );
-			material.Set( "g_vR2UvTranslate", uv.Scrolls ? new Vector3( uv.ScrollX, uv.ScrollY, 1 ) : new Vector3( uv.Tx, uv.Ty, 0 ) );
+			material.Set( "g_flR2LayerBlend", (float)(int)layer.Mode );
+			material.Set( "g_vR2ZUpBlend", new Vector3( layer.ZUp.Max, layer.ZUp.Min, layer.ZUp.Scale ) );
+			material.Set( "g_tColor2", Get( layer.AlbedoGuid ) ?? Texture.White );
+			material.Set( "g_tNormal2", Get( layer.NormalGuid ) ?? FlatNormal );
+			material.Set( "g_tGloss2", Get( layer.GlossGuid ) ?? Solid( DefaultGloss ) );
+			material.Set( "g_tSpecular2", Get( layer.SpecularGuid ) ?? Solid( DefaultSpecular ) );
+			material.Set( "g_tOcclusion2", Get( layer.AmbientOcclusionGuid ) ?? Texture.White );
+			// Without a mask the blend is the vertex alpha or slope alone
+			var mask = Get( layer.BlendMaskGuid );
+			material.Set( "g_tLayerBlend", mask ?? Texture.White );
+			material.Set( "g_vR2Layer2Tint", new Vector4( layer.AlbedoTint.R, layer.AlbedoTint.G, layer.AlbedoTint.B, mask is null ? 0 : layer.Ramp ) );
+			SetUv( material, "Layer2", layer.Uv );
+			SetUv( material, "Blend", layer.BlendUv );
 		}
 		if ( source.AlphaEdgeFade is { } edge )
 			material.Set( "g_vR2AlphaEdgeFade", new Vector4( edge.Exponent, edge.Inner, edge.Outer, 1 ) );
@@ -127,7 +156,20 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 			material.SetFeature( "F_DOUBLE_SIDED", 1 );
 		if ( source.IsDecal )
 			material.SetFeature( "F_R2DECAL", 1 );
+		SetProbeLit( material, true );
 		return material;
+	}
+
+	/// <summary>
+	/// Whether what a material draws is lit by the light probe volume around it. The engine binds a volume only to
+	/// materials with these attributes, and one made at runtime has no compiled shader flags to give it them, so without
+	/// this it gets the scene's flat ambient colour everywhere (sbox-mounts, SourceMaterial.UpdateProbeUsage). A
+	/// lightmapped material has its own baked light instead.
+	/// </summary>
+	internal static void SetProbeLit( Material material, bool lit )
+	{
+		material.Attributes.Set( "NeedsLightProbe", lit );
+		material.Attributes.Set( "UsesBakedLightingFromProbe", lit );
 	}
 
 	/// <summary>Drops static state that refers to a mount that's shutting down.</summary>

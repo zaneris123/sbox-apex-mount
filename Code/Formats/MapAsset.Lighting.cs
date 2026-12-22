@@ -24,8 +24,8 @@ namespace ApexMount.Formats;
 /// 6-bit slots below, 63 empty) followed by the four lights' baked visibilities, which Apex block-compresses where Titanfall 2
 /// stores RGBA8: two BC5 planes, slots 0 and 1 then slots 2 and 3 (Skull Town: 640 * 568 * 6 bytes exactly). Read that way
 /// every texel listing no light in a slot decodes to 0 there, and texels listing one average 0.55 to 0.79.</item>
-/// <item>0x7A real-time light table, u16 world light indices, 63 a page: page * 63 + slot. Skull Town's 189 entries; the 160
-/// its texels use are all spot lights.</item>
+/// <item>0x7A real-time light table, u16 light numbers, 63 a page: page * 63 + slot. They count world lights without the
+/// sky-ambient ones, as the probes' do. Skull Town has 189 entries.</item>
 /// </list>
 /// <para>
 /// Not read: 0x61 (2 bytes a texel of what looks like block-compressed data, unknown). 0x2A cubemaps (24 bytes: int3
@@ -107,7 +107,7 @@ public sealed partial class MapAsset
 		return pages.ToArray();
 	}
 
-	/// <summary>The real-time light table (lump 0x7A): the world light each page's 63 slots mean; empty when there's none.</summary>
+	/// <summary>The real-time light table (lump 0x7A): the light number (sky-ambient lights not counted) each page's 63 slots mean; empty when there's none.</summary>
 	public ushort[] ReadRealTimeLightTable()
 	{
 		if ( !TryGetLump( LumpLightmapRealTimeLightPages, out var d ) || d is null )

@@ -88,7 +88,18 @@ public interface IMaterialSource
 
 	/// <summary>The opacity fade by camera distance, saturate(distance * scale + bias), where the material's shader has one.</summary>
 	(float Scale, float Bias)? AlphaDistanceFade => null;
+
+	/// <summary>The second texture layer of a blend material ("_bm"), or null.</summary>
+	MaterialLayer SecondLayer => null;
 }
+
+/// <summary>
+/// A blend material's second layer: its textures (0 where absent) and how it's mixed over the first. The game's shaders
+/// mix every texture by <c>saturate(a + ramp * (mask + a - 1))</c>, mask the blend texture and a what <c>Mode</c> says: the
+/// mesh's vertex alpha, or how far the surface faces up (<c>ZUp</c>, see <see cref="MaterialAsset.ZUpBlend"/>).
+/// </summary>
+public sealed record MaterialLayer( ulong AlbedoGuid, ulong NormalGuid, ulong GlossGuid, ulong SpecularGuid, ulong AmbientOcclusionGuid,
+	ulong BlendMaskGuid, LayerBlendMode Mode, (float Max, float Min, float Scale) ZUp, float Ramp, (float R, float G, float B) AlbedoTint, TextureUvMapping Uv, TextureUvMapping BlendUv );
 
 internal static class MaterialSource
 {
@@ -126,6 +137,11 @@ internal static class MaterialSource
 			UvTransform = use.AlbedoUv ?? TextureUvMapping.Identity,
 			AlphaEdgeFade = use.AlphaEdgeFade ? m.AlphaEdgeFade : null,
 			AlphaDistanceFade = use.AlphaDistanceFade ? m.AlphaDistanceFade : null,
+			SecondLayer = use.LayerBlend != LayerBlendMode.None
+				? new MaterialLayer( m.GetTexture( TextureRole.Albedo2 ), m.GetTexture( TextureRole.Normal2 ), m.GetTexture( TextureRole.Gloss2 ),
+					m.GetTexture( TextureRole.Specular2 ), m.GetTexture( TextureRole.AmbientOcclusion2 ), m.GetTexture( TextureRole.LayerBlend ),
+					use.LayerBlend, m.ZUpBlend, m.LayerBlendRamp, m.AlbedoTint2, use.Albedo2Uv ?? TextureUvMapping.Identity, use.LayerBlendUv ?? TextureUvMapping.Identity )
+				: null,
 		};
 	}
 
@@ -145,5 +161,6 @@ internal static class MaterialSource
 		public TextureUvMapping UvTransform { get; init; } = TextureUvMapping.Identity;
 		public (float Exponent, float Inner, float Outer)? AlphaEdgeFade { get; init; }
 		public (float Scale, float Bias)? AlphaDistanceFade { get; init; }
+		public MaterialLayer SecondLayer { get; init; }
 	}
 }

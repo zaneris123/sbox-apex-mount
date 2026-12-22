@@ -101,6 +101,22 @@ public readonly record struct MaterialUvTransform( float RotScaleXx, float RotSc
 }
 
 /// <summary>
+/// What a blend material's second layer follows. Every blend material ("_bm") of mp_rr_freedm_skulltown.rpak and
+/// common_mp.rpak uses one of these.
+/// </summary>
+public enum LayerBlendMode
+{
+	/// <summary>No second layer.</summary>
+	None,
+	/// <summary>The mesh's vertex alpha (terrain, stained metal and concrete).</summary>
+	VertexAlpha,
+	/// <summary>How far the surface faces up (sand and snow on rocks, trees and bones): c_zUpBlending*.</summary>
+	ZUp,
+	/// <summary>As <see cref="ZUp"/>, then again by the normal-mapped normal that gives.</summary>
+	ZUpNormalMapped,
+}
+
+/// <summary>
 /// What a material's shaders do with its uber constants (<see cref="MaterialAsset.ReadShaderUse"/>).
 /// </summary>
 /// <param name="AlbedoUv">Where the albedo is sampled, or null when the shader samples it at coordinates that aren't an
@@ -109,7 +125,12 @@ public readonly record struct MaterialUvTransform( float RotScaleXx, float RotSc
 /// <param name="AlphaDistanceFade">The pixel shader fades opacity by camera distance (c_alphaDistanceFade*).</param>
 /// <param name="AlphaModulatesEmissive">The pixel shader reads c_useAlphaModulateEmissive and it's set: the emissive fades with
 /// the opacity instead of being added at full strength.</param>
-public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, bool AlphaEdgeFade, bool AlphaDistanceFade, bool AlphaModulatesEmissive );
+/// <param name="LayerBlend">How the pixel shader blends a second texture layer (albedo2Texture and the rest) over the first
+/// with c_layerBlendRamp and layerBlendTexture.</param>
+/// <param name="Albedo2Uv">Where the second layer is sampled, as <paramref name="AlbedoUv"/>.</param>
+/// <param name="LayerBlendUv">Where the blend mask is sampled, as <paramref name="AlbedoUv"/>.</param>
+public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, bool AlphaEdgeFade, bool AlphaDistanceFade, bool AlphaModulatesEmissive,
+	LayerBlendMode LayerBlend = LayerBlendMode.None, TextureUvMapping? Albedo2Uv = null, TextureUvMapping? LayerBlendUv = null );
 
 /// <summary>
 /// A matl asset (version 23, header size 0xC8).
@@ -534,6 +555,12 @@ public sealed class MaterialAsset
 	public (float Scale, float Bias) AlphaDistanceFade => (F( 0xB4 ), F( 0xB8 ));
 	/// <summary>c_layerBlendRamp (0x8C).</summary>
 	public float LayerBlendRamp => F( 0x8C );
+	internal const int ZUpBlendMinOffset = 0x15C;
+	/// <summary>
+	/// c_zUpBlendingMax, c_zUpBlendingMin (0x158, 0x15C) and x of c_zUpBlendingVertexAlphaAndL0_albedoTint (0x160): a z-up
+	/// blend's strength is saturate((normal.z - min) / (max - min)) * scale. The names of the first two are guesses.
+	/// </summary>
+	public (float Max, float Min, float Scale) ZUpBlend => (F( 0x158 ), F( ZUpBlendMinOffset ), F( 0x160 ));
 	/// <summary>Linear albedo tint, yzw of c_zUpBlendingVertexAlphaAndL0_albedoTint (0x164). (1,1,1) by default.</summary>
 	public (float R, float G, float B) AlbedoTint => HasUberBuffer ? (F( 0x164 ), F( 0x168 ), F( 0x16C )) : (1f, 1f, 1f);
 	/// <summary>Emissive tint, yzw of c_depthBlendScalarAndL0_emissiveTint (0x174). Often 0 or HDR (> 1).</summary>
@@ -544,6 +571,8 @@ public sealed class MaterialAsset
 	public (float R, float G, float B) PerfSpecColor => (F( 0x184 ), F( 0x188 ), F( 0x18C ));
 	/// <summary>x of c_L0_perfGlossAndL1_albedoTint (0x190), the constant gloss used when there is no gloss texture.</summary>
 	public float PerfGloss => F( 0x190 );
+	/// <summary>The second layer's linear albedo tint, yzw of c_L0_perfGlossAndL1_albedoTint (0x194). (1,1,1) by default.</summary>
+	public (float R, float G, float B) AlbedoTint2 => HasUberBuffer ? (F( 0x194 ), F( 0x198 ), F( 0x19C )) : (1f, 1f, 1f);
 
 	/// <summary>
 	/// What the material's shader set does with its uber constants, read from the shaders' code (see
@@ -558,13 +587,22 @@ public sealed class MaterialAsset
 		var (vertex, pixel) = ShaderSetReflection.GetShaders( ShaderSetGuid, lookup );
 		if ( pixel == null )
 			return default;
-		var albedo = GetSlot( TextureRole.Albedo );
+		TextureUvMapping? Uv( TextureRole role ) => GetSlot( role ) is var slot && slot >= 0 ? ShaderUvEvaluator.Mapping( vertex, pixel, slot, ConstantBuffer ) : null;
 		var reads = pixel.UberOffsetsRead;
+		// Blend layers: the shader reads the ramp and samples a second albedo (the "_bm" blend materials)
+		var layerBlend = !reads.Contains( 0x8C ) || GetSlot( TextureRole.Albedo2 ) is not (>= 0 and var albedo2) || !pixel.Samples.ContainsKey( albedo2 )
+			? LayerBlendMode.None
+			: !reads.Contains( ZUpBlendMinOffset ) ? LayerBlendMode.VertexAlpha
+			: pixel.ZUpBlendUsesNormalMap ? LayerBlendMode.ZUpNormalMapped : LayerBlendMode.ZUp;
+		var layered = layerBlend != LayerBlendMode.None;
 		return new MaterialShaderUse(
-			albedo < 0 ? null : ShaderUvEvaluator.Mapping( vertex, pixel, albedo, ConstantBuffer ),
+			Uv( TextureRole.Albedo ),
 			reads.Contains( 0x98 ) && reads.Contains( 0x9C ) && reads.Contains( 0xA0 ),
 			reads.Contains( 0xB4 ) && reads.Contains( 0xB8 ),
-			reads.Contains( 0xA4 ) && UseAlphaModulateEmissive != 0 );
+			reads.Contains( 0xA4 ) && UseAlphaModulateEmissive != 0,
+			layerBlend,
+			layered ? Uv( TextureRole.Albedo2 ) : null,
+			layered ? Uv( TextureRole.LayerBlend ) : null );
 	}
 
 	public override string ToString() =>

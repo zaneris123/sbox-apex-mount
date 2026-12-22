@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using ApexMount.Formats;
+using Sandbox.Volumes;
 
 namespace ApexMount;
 
@@ -8,8 +9,7 @@ namespace ApexMount;
 /// A map's baked lighting and environment, as Facepunch's RespawnMapLoader (RespawnMap.cs and
 /// RespawnMapLoader.Environment.cs) builds Titanfall 2's: world materials lit by the sky lightmap, the sun set up for the
 /// light probe volumes, native light probe volumes sampled from the map's light probes, realtime environment maps over
-/// its envmap_volume brushes, and its fog. The lump layouts are in MapAsset.Lighting.cs. Real-time light lists (the
-/// lightmaps' per-texel world lights) are left out: Apex's visibility half of lump 0x69 isn't Titanfall 2's (see there).
+/// its envmap_volume brushes, its exposure and its fog. The lump layouts are in MapAsset.Lighting.cs.
 /// </summary>
 partial class MapLoader
 {
@@ -78,6 +78,7 @@ partial class MapLoader
 			var name = (material.ResourcePath ?? material.Name ?? "material").Replace( ':', '_' ).Replace( '/', '_' ).Replace( '\\', '_' );
 			variant = material.CreateCopy( $"apex/maps/{MapName}/lightmap{page}/{name}" );
 			variant.SetFeature( "F_LIGHTMAP", 1 );
+			MaterialLoader.SetProbeLit( variant, false );
 			variant.Set( "g_tLightmapColor", textures.Color );
 			variant.Set( "g_tLightmapDirection", textures.Direction );
 			variant.Set( "g_vSkyLightColor", _skyLightColor );
@@ -192,11 +193,13 @@ partial class MapLoader
 	/// <summary>
 	/// A real-time light page's light IDs resolved to world light indices, as the world shader resolves them (and
 	/// RespawnMap.CreateLightIdTexture): each texel's uint packs a page in its top byte and four 6-bit slots (63 empty) below;
-	/// page * 63 + slot indexes the light table. Stored as 16-bit channels (65535 none) so the shader reads them exactly;
+	/// page * 63 + slot indexes the light table, whose entries count lights as the probes do (<see cref="BakedLightResolver"/>).
+	/// Stored as 16-bit channels (65535 none) so the shader reads them exactly;
 	/// lights that aren't point or spot lights are left out, as the game's loop skips them.
 	/// </summary>
 	static Texture CreateLightIdTexture( MapAsset.RealTimeLightPage page, ushort[] table, MapAsset.WorldLight[] lights, string name )
 	{
+		var resolve = BakedLightResolver( lights );
 		var texels = page.Width * page.Height;
 		var data = new byte[texels * 8];
 		for ( var texel = 0; texel < texels; texel++ )
@@ -206,10 +209,8 @@ partial class MapLoader
 			for ( var slot = 0; slot < 4; slot++ )
 			{
 				var field = (int)(packed >> (slot * 6)) & 63;
-				var index = field == 63 || tablePage * 63 + field >= table.Length ? ushort.MaxValue : table[tablePage * 63 + field];
-				if ( index < lights.Length && lights[index].Type is not (MapAsset.WorldLightPoint or MapAsset.WorldLightSpot) )
-					index = ushort.MaxValue;
-				BinaryPrimitives.WriteUInt16LittleEndian( data.AsSpan( texel * 8 + slot * 2 ), index );
+				var light = field == 63 || tablePage * 63 + field >= table.Length ? -1 : resolve( table[tablePage * 63 + field] );
+				BinaryPrimitives.WriteUInt16LittleEndian( data.AsSpan( texel * 8 + slot * 2 ), light < 0 ? ushort.MaxValue : (ushort)light );
 			}
 		}
 		return Texture.Create( page.Width, page.Height, ImageFormat.RGBA16161616 ).WithName( name ).WithData( data ).WithStaticUsage().Finish();
@@ -273,6 +274,7 @@ partial class MapLoader
 				}
 			}
 			BuildEnvironmentMaps( entities, world );
+			BuildExposure( entities, world );
 			BuildFog( entities, world );
 		}
 		finally
@@ -304,11 +306,13 @@ partial class MapLoader
 	// ------------------------------------------------------------------------------------------------------------
 
 	/// <summary>
-	/// Turns a probe's light slot into the world light it means, or -1 for lights that aren't the probes' to light (the sun
-	/// stays s&amp;box's shadowed directional light). Probes count world lights without the sky-ambient ones, so on maps whose
-	/// sky light comes first (Skull Town's does), slot n is world light n + 1. As RespawnMapLoader.ProbeLightResolver.
+	/// Turns a light number in the baked lighting (a probe's slots, the lightmaps' light table) into the world light it
+	/// means, or -1 for lights that aren't baked lighting's to light (the sun stays s&amp;box's shadowed directional light).
+	/// They count world lights without the sky-ambient ones, so on maps whose sky light comes first (Skull Town's does),
+	/// number n is world light n + 1: read so, 84% of the lights Skull Town's lightmaps list as visible reach the texel,
+	/// against 13% unshifted (91% and 11% for its probes). As RespawnMapLoader.ProbeLightResolver.
 	/// </summary>
-	static Func<int, int> ProbeLightResolver( MapAsset.WorldLight[] worldLights )
+	static Func<int, int> BakedLightResolver( MapAsset.WorldLight[] worldLights )
 	{
 		var listed = new List<int>( worldLights.Length );
 		for ( var i = 0; i < worldLights.Length; i++ )
@@ -344,7 +348,7 @@ partial class MapLoader
 			return false;
 		var worldLights = bsp.WorldLights;
 		var skyColor = SkyColor( worldLights );
-		var resolve = ProbeLightResolver( worldLights );
+		var resolve = BakedLightResolver( worldLights );
 		var hash = new Dictionary<(int, int, int), List<int>>();
 		var bricks = new HashSet<(int, int, int)>();
 		static (int, int, int) Key( Vector3 p, float size ) => ((int)MathF.Floor( p.x / size ), (int)MathF.Floor( p.y / size ), (int)MathF.Floor( p.z / size ));
@@ -653,6 +657,35 @@ partial class MapLoader
 		}
 		if ( root is not null )
 			root.Enabled = true;
+	}
+
+	/// <summary>
+	/// The map's auto exposure, from its env_exposure entities, as a scene-wide post process volume (as the Source mount
+	/// builds env_tonemap_controller's). Apex's interiors are lit dimly and brightened by it, by up to auto_max. The last
+	/// master entity (spawnflag 1) is the map's; the others belong to exposure_volume brushes, which are left out.
+	/// </summary>
+	static void BuildExposure( IReadOnlyList<IReadOnlyDictionary<string, string>> entities, GameObject world )
+	{
+		IReadOnlyDictionary<string, string> exposure = null;
+		foreach ( var e in entities )
+		{
+			if ( e.GetValueOrDefault( "classname" ) == "env_exposure" && ((int)EntityNumber( e, "spawnflags" ) & 1) != 0 )
+				exposure = e;
+		}
+		if ( exposure is null )
+			return;
+		var go = new GameObject( false, "exposure" ) { Parent = world, IsStatic = true };
+		var volume = go.AddComponent<PostProcessVolume>();
+		volume.SceneVolume = new SceneVolume { Type = SceneVolume.VolumeTypes.Infinite };
+		volume.BlendDistance = 0;
+		var tonemapping = go.AddComponent<Tonemapping>();
+		tonemapping.Mode = Tonemapping.TonemappingMode.Linear;
+		tonemapping.AutoExposureEnabled = true;
+		tonemapping.MinimumExposure = EntityNumber( exposure, "auto_min", 1 );
+		tonemapping.MaximumExposure = MathF.Max( tonemapping.MinimumExposure, EntityNumber( exposure, "auto_max", 1 ) );
+		tonemapping.ExposureCompensation = EntityNumber( exposure, "auto_compensation" );
+		tonemapping.Rate = EntityNumber( exposure, "auto_speed", 1 );
+		go.Enabled = true;
 	}
 
 	/// <summary>

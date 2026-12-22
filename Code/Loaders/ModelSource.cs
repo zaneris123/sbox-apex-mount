@@ -60,13 +60,14 @@ public sealed record ModelBone( string Name, int Parent, Vector3 Position, Rotat
 /// <see cref="BoneIndices"/> and <see cref="BoneWeights"/> hold 4 entries per vertex (unused entries weight 0). Both may be
 /// null for a rigid mesh, which is then bound to bone 0. <see cref="Tangents"/> w is the bitangent sign (+1 / -1), and may
 /// be null (tangents are then derived from the UVs). <see cref="Uv1"/> may be null. <see cref="Indices"/> is a triangle
-/// list in Source's winding (the loader reverses it, as the Source and Titanfall 2 loaders do).
+/// list in Source's winding (the loader reverses it, as the Source and Titanfall 2 loaders do). <see cref="Colors"/> is
+/// RGBA8 per vertex, or null; its alpha blends a "_bm" material's second layer in.
 /// </para>
 /// </summary>
 public sealed record ModelMeshData(
 	int BodyPart, int Model, int Lod, int MaterialIndex,
 	Vector3[] Positions, Vector3[] Normals, Vector4[] Tangents, Vector2[] Uv0, Vector2[] Uv1,
-	byte[] BoneIndices, float[] BoneWeights, int[] Indices );
+	byte[] BoneIndices, float[] BoneWeights, int[] Indices, byte[] Colors = null );
 
 internal static class ModelSource
 {
@@ -121,7 +122,7 @@ internal static class ModelSource
 						meshes.Add( new ModelMeshData( b, mi, lod, mesh.MaterialIndex,
 							Vec3( g.Positions ), Vec3( g.Normals ), Vec4( g.Tangents ), Vec2( g.Uv0 ), Vec2( g.Uv1 ),
 							RemapBones( g.BoneIndices, m.LodBoneOrder ), g.BoneWeights,
-							g.Indices.Select( x => (int)x ).ToArray() ) );
+							g.Indices.Select( x => (int)x ).ToArray(), g.Colors ) );
 					}
 				}
 			}
