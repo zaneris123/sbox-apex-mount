@@ -110,7 +110,7 @@ public readonly record struct TextureMip( int Level, int Width, int Height, int 
 /// 0x1C u8      always 0
 /// 0x1D u8      usage/type id (correlates with format; 45 for most array textures)
 /// 0x1E u16     2 bits per streamed mip (opt-streamed + streamed): 3 = compressed, 0 = stored
-/// 0x20 u16[8]  per streamed mip value (unknown, compression related)
+/// 0x20 u16[8]  per streamed mip, largest first: its size in the starpak in 4 KiB pages, minus one
 /// 0x30 u8[8]   per streamed mip value (unknown, compression related)
 /// </code>
 /// Mip level 0 is the largest. Levels [0, opt) are opt-streamed, [opt, opt + streamed) are streamed, and the rest are
@@ -120,7 +120,6 @@ public readonly record struct TextureMip( int Level, int Width, int Height, int 
 /// <para>
 /// Checked against 40,000+ textures in 135 paks: the permanent size computed this way equals the gap to the next
 /// data pointer (of any asset) in the same page for every texture, and 0x14 equals the computed streamed size.
-/// The opt-streamed mips being the largest ones follows the usual convention and is not yet checked against starpak data.
 /// </para>
 /// </summary>
 public sealed class TextureAsset
@@ -133,30 +132,17 @@ public sealed class TextureAsset
 	public int Width { get; }
 	public int Height { get; }
 	public int ArraySize { get; }
-	/// <summary>Raw byte at 0x11. 2 was seen once on a 6 layer texture, which is likely a cube map.</summary>
-	public int LayerType { get; }
-	public bool IsCubeMap => LayerType == 2 && ArraySize % 6 == 0;
 	public int FormatIndex { get; }
 	public TextureFormat Format => (TextureFormat)FormatIndex;
-	public string FormatName => Enum.IsDefined( typeof( TextureFormat ), (TextureFormat)FormatIndex ) ? Format.ToString() : $"Unknown{FormatIndex}";
 	public bool IsKnownFormat => FormatIndex >= 0 && FormatIndex < FormatInfo.Length && FormatInfo[FormatIndex].BytesPerBlock > 0;
 	public int BytesPerBlock { get; }
 	/// <summary>Block edge in pixels: 4 for BCn formats, 1 for uncompressed ones.</summary>
 	public int BlockSize { get; }
-	public bool IsBlockCompressed => BlockSize > 1;
-	public bool IsSrgb => FormatName.EndsWith( "_SRGB", StringComparison.Ordinal );
 
 	public int PermanentMipCount { get; }
 	public int StreamedMipCount { get; }
 	public int OptStreamedMipCount { get; }
 	public int MipCount => PermanentMipCount + StreamedMipCount + OptStreamedMipCount;
-	/// <summary>Header 0x14: uncompressed bytes of all streamed and opt-streamed mips (all layers).</summary>
-	public long StreamedDataSize { get; }
-	/// <summary>
-	/// Header 0x1E: 2 bits per opt-streamed/streamed mip (3 = compressed, 0 = stored). Assumed lowest bits for mip 0;
-	/// the bit order is not verified yet.
-	/// </summary>
-	public int StreamedCompressionBits { get; }
 	public int UsageType { get; }
 
 	/// <summary>All mips, largest (level 0) first.</summary>
@@ -208,13 +194,10 @@ public sealed class TextureAsset
 		Width = BinaryPrimitives.ReadUInt16LittleEndian( h[0x0A..] );
 		Height = BinaryPrimitives.ReadUInt16LittleEndian( h[0x0C..] );
 		ArraySize = Math.Max( 1, (int)h[0x10] );
-		LayerType = h[0x11];
-		StreamedDataSize = BinaryPrimitives.ReadUInt32LittleEndian( h[0x14..] );
 		PermanentMipCount = h[0x18];
 		StreamedMipCount = h[0x19];
 		OptStreamedMipCount = h[0x1A];
 		UsageType = h[0x1D];
-		StreamedCompressionBits = BinaryPrimitives.ReadUInt16LittleEndian( h[0x1E..] );
 
 		(BytesPerBlock, BlockSize) = GetFormatInfo( FormatIndex );
 
@@ -243,19 +226,6 @@ public sealed class TextureAsset
 
 	/// <summary>Level of the largest permanent mip, or -1 when there are none.</summary>
 	public int FirstPermanentMip => PermanentMipCount > 0 ? StreamedMipCount + OptStreamedMipCount : -1;
-
-	/// <summary>Bytes the permanent mips take in the data page, padding included.</summary>
-	public int PermanentDataSize
-	{
-		get
-		{
-			var size = 0;
-			foreach ( var mip in _mips )
-				if ( mip.Storage == MipStorage.Permanent )
-					size += Align( mip.Size ) * ArraySize;
-			return size;
-		}
-	}
 
 	/// <summary>
 	/// Offset of a permanent mip layer inside the asset's data, relative to <see cref="RPak.Asset.Data"/>. The page
@@ -286,35 +256,4 @@ public sealed class TextureAsset
 		var offset = GetPermanentMipOffset( level, layer );
 		_pak.Read( Asset.Data with { Offset = Asset.Data.Offset + offset }, destination );
 	}
-
-	/// <summary>
-	/// Reads all permanent mips largest first. Each mip holds its layers one after another, tightly packed (no
-	/// padding): mip N layer 0, mip N layer 1, ..., mip N+1 layer 0, ...
-	/// </summary>
-	public byte[] ReadPermanentMips()
-	{
-		if ( !IsKnownFormat ) throw new NotSupportedException( $"Unknown texture format {FormatIndex}." );
-		if ( PermanentMipCount == 0 ) return Array.Empty<byte>();
-
-		var raw = _pak.Read( Asset.Data, PermanentDataSize );
-		var total = 0;
-		for ( var level = FirstPermanentMip; level < MipCount; level++ )
-			total += _mips[level].Size * ArraySize;
-
-		var result = new byte[total];
-		var dst = 0;
-		for ( var level = FirstPermanentMip; level < MipCount; level++ )
-		{
-			var size = _mips[level].Size;
-			for ( var layer = 0; layer < ArraySize; layer++ )
-			{
-				Buffer.BlockCopy( raw, GetPermanentMipOffset( level, layer ), result, dst, size );
-				dst += size;
-			}
-		}
-		return result;
-	}
-
-	public override string ToString() =>
-		$"txtr {Guid:X16} {Width}x{Height}{(ArraySize > 1 ? $"x{ArraySize}" : "")} {FormatName} mips {OptStreamedMipCount}/{StreamedMipCount}/{PermanentMipCount} (opt/streamed/permanent)";
 }

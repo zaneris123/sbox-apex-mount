@@ -77,11 +77,12 @@ public static class ModelRegistration
 	const string CacheVersion = "apex-model-names v1";
 
 	/// <summary>
-	/// Registers the models of every pak in <see cref="GameMount.BasePaks"/> matching <see cref="CatalogPaks"/>, skipping
-	/// paths already in <paramref name="paths"/> (the first pak with a name wins). Returns how many were registered.
+	/// Registers the models of every pak in <see cref="GameMount.BasePaks"/> matching <see cref="CatalogPaks"/>. The first pak
+	/// with a name wins. Returns how many were registered.
 	/// </summary>
-	public static int Register( GameMount mount, MountContext context, HashSet<string> paths )
+	public static int Register( GameMount mount, MountContext context )
 	{
+		var paths = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var total = Stopwatch.StartNew();
 		var paks = mount.BasePaks.Where( IsCatalogPak ).ToArray();
 		// Keyed on the pak's size and its patch's (when read patched): a new patch or toggling patches rereads its names.
@@ -142,7 +143,7 @@ public static class ModelRegistration
 				var path = GameMount.ModelPath( folder, guid, name );
 				if ( !paths.Add( path ) )
 					continue;
-				context.Add( ResourceType.Model, path, new CatalogModelLoader( paks[i], guid ) );
+				context.Add( ResourceType.Model, path, new ModelLoader( paks[i], guid ) );
 				models++;
 			}
 		}
@@ -160,19 +161,6 @@ public static class ModelRegistration
 		LastReport = $"{models} models from {paks.Length} paks ({excluded} excluded) in {total.ElapsedMilliseconds} ms: "
 			+ $"{paks.Length - big.Count - small.Count} paks from the name cache ({cacheMs} ms), {big.Count + small.Count} read ({readMs} ms)";
 		return models;
-	}
-
-	/// <summary>
-	/// A registered base pak model. As <see cref="ModelLoader"/>, but it opens (and so indexes) the model's pak first: the
-	/// small paks are closed after registration, or never opened when their names came from the cache.
-	/// </summary>
-	sealed class CatalogModelLoader( string pakName, ulong guid ) : ResourceLoader<GameMount>
-	{
-		protected override object Load()
-		{
-			Host.GetPak( pakName );
-			return Host.GetModel( guid ) ?? throw new InvalidDataException( $"Model {guid:X16} in {pakName} could not be loaded." );
-		}
 	}
 
 	/// <summary>The cached names: pak name to its file size and its models' GUIDs and names.</summary>
@@ -275,25 +263,20 @@ public static class ModelRegistration
 		}
 	}
 
-	/// <summary>
-	/// The names of model assets, as <see cref="ModelSource.ReadName"/> reads them, but grouped by the 16 MiB Oodle block
-	/// each read falls in: first the header pointers, then the strings. common.rpak's model headers are spread over all its
-	/// ~96 blocks (1.6 GB decompressed), so reading them in asset order decodes blocks many times over (~22 s); a block
-	/// per worker decodes each about once, in parallel.
-	/// </summary>
+	/// <summary>The names of model assets, as <see cref="ModelSource.ReadName"/> reads them: first the header pointers, then the strings.</summary>
 	static string[] ReadNames( RPak pak, RPak.Asset[] assets, bool parallel )
 	{
 		var names = new string[assets.Length];
 		var pointers = new RPak.PagePtr[assets.Length];
-		var pageStarts = PageStarts( pak );
+		Action<int, Action<int>> parallelFor = parallel ? ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) : null;
 
-		ForBlocks( assets.Length, i => assets[i].Header, pageStarts, parallel, k =>
+		pak.ForEachByBlock( assets.Length, i => assets[i].Header, parallelFor, k =>
 		{
 			try { pointers[k] = pak.ReadPointer( assets[k].Header, 8 ); }
 			catch ( Exception e ) when ( e is InvalidDataException or IOException or NotSupportedException ) { pointers[k] = new RPak.PagePtr( -1, -1 ); }
 		} );
 
-		ForBlocks( assets.Length, i => pointers[i], pageStarts, parallel, k =>
+		pak.ForEachByBlock( assets.Length, i => pointers[i], parallelFor, k =>
 		{
 			try
 			{
@@ -303,47 +286,5 @@ public static class ModelRegistration
 			catch ( Exception e ) when ( e is InvalidDataException or IOException or NotSupportedException ) { }
 		} );
 		return names;
-	}
-
-	/// <summary>Each page's absolute position in the decompressed pak: the pages fill it up to <see cref="RPak.DecompressedSize"/>.</summary>
-	static long[] PageStarts( RPak pak )
-	{
-		var starts = new long[pak.PageCount];
-		var end = pak.DecompressedSize;
-		for ( var i = starts.Length - 1; i >= 0; i-- )
-		{
-			end -= pak.PageSize( i );
-			starts[i] = end;
-		}
-		return starts;
-	}
-
-	/// <summary>Oodle paks decompress in 16 MiB blocks after the 0x80 byte header (see OodleBlockReader).</summary>
-	const long BlockSize = 0x1000000;
-
-	/// <summary>
-	/// Runs <paramref name="body"/> for every index with a valid pointer, grouped by Oodle block: the groups in parallel,
-	/// each group's reads in page order.
-	/// </summary>
-	static void ForBlocks( int count, Func<int, RPak.PagePtr> pointer, long[] pageStarts, bool parallel, Action<int> body )
-	{
-		var groups = Enumerable.Range( 0, count )
-			.Where( i => pointer( i ) is { IsValid: true } p && p.Index < pageStarts.Length )
-			.Select( i => (Index: i, Position: pageStarts[pointer( i ).Index] + pointer( i ).Offset) )
-			.GroupBy( x => (x.Position - RPak.HeaderSize) / BlockSize )
-			.Select( g => g.OrderBy( x => x.Position ).Select( x => x.Index ).ToArray() )
-			.ToArray();
-		if ( !parallel || groups.Length < 2 )
-		{
-			foreach ( var group in groups )
-				foreach ( var i in group )
-					body( i );
-			return;
-		}
-		Sandbox.Utility.Parallel.For( 0, groups.Length, g =>
-		{
-			foreach ( var i in groups[g] )
-				body( i );
-		} );
 	}
 }

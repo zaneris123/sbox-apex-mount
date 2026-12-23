@@ -35,17 +35,12 @@ public sealed partial class MapAsset
 {
 	// ------------------------------------------------------------------ lump ids
 
-	public const int LumpEntities = 0x00;
-	public const int LumpPlanes = 0x01;
 	public const int LumpTexData = 0x02;
 	public const int LumpVertices = 0x03;
 	public const int LumpModels = 0x0E;
 	/// <summary>Surface names. In these builds texdata name offsets point into this lump (0x2B is a zeroed stub).</summary>
 	public const int LumpSurfaceNames = 0x0F;
 	public const int LumpVertexNormals = 0x1E;
-	public const int LumpGame = 0x23;
-	public const int LumpCubemaps = 0x2A;
-	public const int LumpTexDataStringData = 0x2B;
 	public const int LumpWorldLights = 0x36;
 	public const int LumpVertexUnlit = 0x47;
 	public const int LumpVertexLitFlat = 0x48;
@@ -53,7 +48,6 @@ public sealed partial class MapAsset
 	public const int LumpVertexUnlitTS = 0x4A;
 	public const int LumpMeshIndices = 0x4F;
 	public const int LumpMeshes = 0x50;
-	public const int LumpMeshBounds = 0x51;
 
 	/// <summary>
 	/// Mesh flag (+0x18) on layers drawn over other world geometry: decals, window glass, and blend layers
@@ -97,24 +91,12 @@ public sealed partial class MapAsset
 	/// <summary>Lump 0x0E, 64 bytes: mins, maxs, first mesh, mesh count, then 32 unknown bytes. Model 0 is the world.</summary>
 	public readonly record struct Model( System.Numerics.Vector3 Mins, System.Numerics.Vector3 Maxs, int FirstMesh, int MeshCount );
 
-	/// <summary>
-	/// One vertex record from a vertex lump. Layouts (all start with u32 position index into 0x03, u32 normal index
-	/// into 0x1E, float2 UV, u32 colour RGBA8):
-	/// 0x47 unlit 20 bytes; 0x49 lit bump 32 bytes (+ float2 lightmap UV, u32 unknown, sign bit set);
-	/// 0x4A unlit TS 24 bytes (+ u32 unknown). 0x48 lit flat never occurs in shipped maps; assumed 28 bytes
-	/// (+ float2 lightmap UV), unverified.
-	/// </summary>
-	public readonly record struct MapVertex( int Position, int Normal, System.Numerics.Vector2 Uv, uint Color, System.Numerics.Vector2 LightmapUv, uint Extra );
-
 	/// <summary>A world mesh ready for rendering, with its own vertices and 0 based triangle indices.</summary>
 	public sealed class WorldMesh
 	{
-		public int MeshIndex;
-		public int ModelIndex;
 		public int VertexType;
 		public uint Flags;
 		public int MaterialSortIndex;
-		public int TexDataIndex;
 		/// <summary>The texdata (surface) name as stored, e.g. <c>WORLD\DEV\DEV_GRAY_512</c>.</summary>
 		public string MaterialName;
 		/// <summary>The matl asset path name, lower case with forward slashes, e.g. <c>world/dev/dev_gray_512</c>.</summary>
@@ -138,9 +120,6 @@ public sealed partial class MapAsset
 
 	/// <summary>The map name, like <c>mp_lobby</c>.</summary>
 	public string Name { get; }
-	public int BspVersion { get; }
-	public int MapRevision { get; }
-	public IReadOnlyList<LumpInfo> Lumps => _lumps;
 	/// <summary>Every wrapped file of the map (BSP header, lumps, .ent files, scripts), keyed by path with forward slashes.</summary>
 	public IReadOnlyDictionary<string, MapEntities.WrapFile> Files => _files;
 
@@ -159,8 +138,6 @@ public sealed partial class MapAsset
 		var header = ReadFile( $"r2/maps/{name}.bsp" ) ?? throw new FileNotFoundException( $"{name}: r2/maps/{name}.bsp is not in the map's paks." );
 		if ( header.Length < 16 + LumpCount * 16 || BinaryPrimitives.ReadUInt32LittleEndian( header ) != 0x50534272 )
 			throw new InvalidDataException( $"{name}: not an rBSP header." );
-		BspVersion = BinaryPrimitives.ReadUInt16LittleEndian( header.AsSpan( 4 ) );
-		MapRevision = BinaryPrimitives.ReadInt32LittleEndian( header.AsSpan( 8 ) );
 		_lumps = new LumpInfo[LumpCount];
 		for ( var i = 0; i < LumpCount; i++ )
 		{
@@ -196,9 +173,6 @@ public sealed partial class MapAsset
 		return Open( name, n => string.Equals( n, mapPak.Name, StringComparison.OrdinalIgnoreCase ) ? mapPak : paks?.Invoke( n ), starPaks );
 	}
 
-	/// <summary>Whether a pak is a map pak (has an rmap asset).</summary>
-	public static bool IsMapPak( RPak pak ) => pak.Assets.Any( a => a.Type == RPak.FourCC( "rmap" ) );
-
 	public string LumpPath( int id ) => $"r2/maps/{Name}.bsp.{id:X4}.bsp_lump.client";
 
 	/// <summary>Reads any wrapped file of the map by path (forward or back slashes), or null if there is none.</summary>
@@ -209,9 +183,6 @@ public sealed partial class MapAsset
 	}
 
 	// ------------------------------------------------------------------ raw lump access
-
-	/// <summary>Whether lump <paramref name="id"/> has data in the paks (an empty lump counts if it is listed).</summary>
-	public bool HasLump( int id ) => id >= 0 && id < LumpCount && (_lumps[id].Available || _lumps[id].Length == 0);
 
 	/// <summary>The decompressed lump, cached. Lumps that are listed as empty return an empty array.</summary>
 	public bool TryGetLump( int id, out byte[] data )
@@ -363,61 +334,18 @@ public sealed partial class MapAsset
 	public static int VertexStrideOf( int vertexType ) => vertexType switch { 0 => 20, 1 => 28, 2 => 32, 3 => 24, _ => 0 };
 	public static bool HasLightmapUv( int vertexType ) => vertexType == 1 || vertexType == 2;
 
-	/// <summary>Reads vertex <paramref name="index"/> of the vertex lump for <paramref name="vertexType"/>.</summary>
-	public MapVertex GetVertex( int vertexType, int index )
-	{
-		var d = GetLump( VertexLumpOf( vertexType ) );
-		var stride = VertexStrideOf( vertexType );
-		var s = d.AsSpan( index * stride, stride );
-		var lm = HasLightmapUv( vertexType ) ? new System.Numerics.Vector2( F( s, 20 ), F( s, 24 ) ) : default;
-		uint extra = vertexType == 2 ? BinaryPrimitives.ReadUInt32LittleEndian( s[28..] ) : vertexType == 3 ? BinaryPrimitives.ReadUInt32LittleEndian( s[20..] ) : 0;
-		return new MapVertex( BinaryPrimitives.ReadInt32LittleEndian( s ), BinaryPrimitives.ReadInt32LittleEndian( s[4..] ),
-			new System.Numerics.Vector2( F( s, 8 ), F( s, 12 ) ), BinaryPrimitives.ReadUInt32LittleEndian( s[16..] ), lm, extra );
-	}
-
-	public int VertexCount( int vertexType ) =>
-		TryGetLump( VertexLumpOf( vertexType ), out var d ) ? d.Length / VertexStrideOf( vertexType ) : 0;
-
 	// ------------------------------------------------------------------ world meshes
 
-	/// <summary>Model 0 (the world) as standalone meshes.</summary>
-	public IReadOnlyList<WorldMesh> WorldMeshes => _world ??= BuildModelMeshes( 0 );
+	/// <summary>What <see cref="BuildWorldMeshes"/> built.</summary>
 	private List<WorldMesh> _world;
-
-	/// <summary>The world model's bounds as stored (includes the skybox and far geometry).</summary>
-	public (System.Numerics.Vector3 Mins, System.Numerics.Vector3 Maxs) Bounds => Models.Length > 0 ? (Models[0].Mins, Models[0].Maxs) : default;
-
-	/// <summary>Bounds of the drawable (non tool) world meshes.</summary>
-	public (System.Numerics.Vector3 Mins, System.Numerics.Vector3 Maxs) GeometryBounds
-	{
-		get
-		{
-			var min = new System.Numerics.Vector3( float.MaxValue );
-			var max = new System.Numerics.Vector3( float.MinValue );
-			foreach ( var m in WorldMeshes )
-			{
-				if ( m.IsTool || m.Positions.Length == 0 ) continue;
-				min = System.Numerics.Vector3.Min( min, m.Mins );
-				max = System.Numerics.Vector3.Max( max, m.Maxs );
-			}
-			return (min, max);
-		}
-	}
 
 	/// <summary>The lumps <see cref="BuildMesh"/> reads.</summary>
 	public static readonly int[] MeshLumps = [LumpVertices, LumpVertexNormals, LumpMeshIndices, LumpMeshes, LumpMaterialSorts,
 		LumpTexData, LumpSurfaceNames, LumpModels, LumpVertexUnlit, LumpVertexLitFlat, LumpVertexLitBump, LumpVertexUnlitTS];
 
 	/// <summary>
-	/// Reads (decompresses) these lumps into the lump cache at once, with <paramref name="parallelFor"/> (from, to, body)
-	/// running the reads in parallel. Lumps missing from the paks are skipped.
-	/// </summary>
-	public void PreloadLumps( IReadOnlyList<int> ids, Action<int, int, Action<int>> parallelFor ) =>
-		parallelFor( 0, ids.Count, i => TryGetLump( ids[i], out _ ) );
-
-	/// <summary>
-	/// Builds the world (model 0) meshes as <see cref="WorldMeshes"/> would, but with <paramref name="parallelFor"/>
-	/// (from, to, body) building them in parallel; <see cref="WorldMeshes"/> then returns these. Same meshes, same order.
+	/// The world (model 0) as standalone meshes, built with <paramref name="parallelFor"/> (from, to, body) and kept until
+	/// <see cref="ReleaseGeometry"/>.
 	/// </summary>
 	public IReadOnlyList<WorldMesh> BuildWorldMeshes( Action<int, int, Action<int>> parallelFor )
 	{
@@ -437,24 +365,9 @@ public sealed partial class MapAsset
 		parallelFor( 0, mdl.MeshCount, i =>
 		{
 			var m = BuildMesh( mdl.FirstMesh + i );
-			m.ModelIndex = 0;
 			result[i] = m;
 		} );
 		return _world = new List<WorldMesh>( result );
-	}
-
-	/// <summary>Builds the meshes of a model (0 = world, others are brush entity models such as <c>*1</c>).</summary>
-	public List<WorldMesh> BuildModelMeshes( int model )
-	{
-		var mdl = Models[model];
-		var result = new List<WorldMesh>( mdl.MeshCount );
-		for ( var i = mdl.FirstMesh; i < mdl.FirstMesh + mdl.MeshCount; i++ )
-		{
-			var m = BuildMesh( i );
-			m.ModelIndex = model;
-			result.Add( m );
-		}
-		return result;
 	}
 
 	/// <summary>Builds one mesh (index into lump 0x50).</summary>
@@ -500,11 +413,9 @@ public sealed partial class MapAsset
 
 		var w = new WorldMesh
 		{
-			MeshIndex = meshIndex,
 			VertexType = type,
 			Flags = mesh.Flags,
 			MaterialSortIndex = mesh.MaterialSortIndex,
-			TexDataIndex = sort.TexData,
 			MaterialName = tex.Name,
 			MaterialPath = tex.Name?.Replace( '\\', '/' ).ToLowerInvariant(),
 			Positions = p.ToArray(),
@@ -527,13 +438,10 @@ public sealed partial class MapAsset
 	// ------------------------------------------------------------------ materials
 
 	/// <summary>
-	/// Maps matl asset names (lower case, forward slashes, e.g. <c>world/dev/dev_gray_512</c>) to their GUIDs.
-	/// The matl v23 header has its own GUID at +0x10 and a name pointer at +0x18.
+	/// Maps matl asset names (lower case, forward slashes, e.g. <c>world/dev/dev_gray_512</c>) to their GUIDs, reading them
+	/// with <paramref name="parallelFor"/> (from, to, body). The first asset of a name wins, as in pak order. The matl v23
+	/// header has a name pointer at +0x18.
 	/// </summary>
-	public static Dictionary<string, ulong> ListMaterials( RPak pak ) => ListMaterials( pak, null );
-
-	/// <summary>As <see cref="ListMaterials(RPak)"/>, reading the names with <paramref name="parallelFor"/> (from, to,
-	/// body) when given. The first asset of a name wins, as in pak order.</summary>
 	public static Dictionary<string, ulong> ListMaterials( RPak pak, Action<int, int, Action<int>> parallelFor )
 	{
 		var result = new Dictionary<string, ulong>( StringComparer.OrdinalIgnoreCase );
@@ -547,21 +455,16 @@ public sealed partial class MapAsset
 			var ptr = new RPak.PagePtr( BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( 0x18 ) ), BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( 0x1C ) ) );
 			names[i] = pak.ReadString( ptr );
 		}
-		if ( parallelFor is null )
-			for ( var i = 0; i < assets.Length; i++ ) Read( i );
-		else
-			parallelFor( 0, assets.Length, Read );
+		parallelFor( 0, assets.Length, Read );
 		for ( var i = 0; i < assets.Length; i++ )
 			if ( !string.IsNullOrEmpty( names[i] ) ) result.TryAdd( names[i].Replace( '\\', '/' ), assets[i].Guid );
 		return result;
 	}
 
-	/// <summary>Fills <see cref="WorldMesh.MaterialGuid"/> of the world meshes from the matl assets of the given paks
-	/// (normally the map pak). Returns how many meshes were resolved.</summary>
-	public int ResolveMaterials( params RPak[] paks ) => ResolveMaterials( null, paks );
-
-	/// <summary>As <see cref="ResolveMaterials(RPak[])"/>, reading the paks' material names with
-	/// <paramref name="parallelFor"/> (from, to, body) when given.</summary>
+	/// <summary>
+	/// Fills <see cref="WorldMesh.MaterialGuid"/> of the built world meshes from the matl assets of the given paks (normally
+	/// the map pak), reading their names with <paramref name="parallelFor"/> (from, to, body). Returns how many were resolved.
+	/// </summary>
 	public int ResolveMaterials( Action<int, int, Action<int>> parallelFor, params RPak[] paks )
 	{
 		var names = new Dictionary<string, ulong>( StringComparer.OrdinalIgnoreCase );
@@ -569,7 +472,7 @@ public sealed partial class MapAsset
 			if ( pak != null )
 				foreach ( var kv in ListMaterials( pak, parallelFor ) ) names.TryAdd( kv.Key, kv.Value );
 		var count = 0;
-		foreach ( var m in WorldMeshes )
+		foreach ( var m in _world ?? [] )
 			if ( m.MaterialPath != null && names.TryGetValue( m.MaterialPath, out var g ) )
 			{
 				m.MaterialGuid = g;

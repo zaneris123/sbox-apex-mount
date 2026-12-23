@@ -7,7 +7,7 @@ namespace ApexMount;
 
 /// <summary>
 /// Apex Legends (Steam app 1172470). Its content is in Respawn RPaks (v8) under paks/Win64, with the large texture mips
-/// streamed from .starpak files next to them. Registered: the models of <see cref="ModelPaks"/> and the catalog paks
+/// streamed from .starpak files next to them. Registered: the models of the catalog paks
 /// (<see cref="ModelRegistration"/>, <c>models/&lt;name&gt;.vmdl</c>), and the materials and textures of those paks and of
 /// <see cref="TexturePaks"/> (<see cref="MaterialRegistration"/>, <c>materials/&lt;name&gt;.vmat</c>, <c>textures/.../&lt;name&gt;.vtex</c>).
 /// A model's materials and textures are found by GUID in any indexed pak (<see cref="TryFindAsset"/>), as they're often
@@ -31,16 +31,9 @@ public sealed class GameMount : BaseGameMount
 	public static List<string> TexturePaks { get; } = ["common_early.rpak"];
 
 	/// <summary>
-	/// The paks whose models ("mdl_") get registered and opened at mount. The default is one small prop pak: one model
-	/// (mdl/props/charm/charm_apex_asset_v21_prop_supplycrate_gold01.rmdl), with 2 materials and 6 textures, all with mips in
-	/// the pak; the vertex data streams from the starpaks.
-	/// </summary>
-	public static List<string> ModelPaks { get; } = ["charm_apex_asset_v21_prop_supplycrate_gold01.rpak"];
-
-	/// <summary>
 	/// Paks indexed for GUID lookups (<see cref="TryFindAsset"/>) without registering anything from them, e.g. "common.rpak"
-	/// for shared materials and textures. <see cref="TexturePaks"/>, <see cref="ModelPaks"/> and every pak opened through
-	/// <see cref="GetPak"/> (map paks included) are indexed anyway.
+	/// for shared materials and textures. <see cref="TexturePaks"/> and every pak opened through <see cref="GetPak"/> (map paks
+	/// included) are indexed anyway.
 	/// </summary>
 	public static List<string> IndexPaks { get; } = ["common.rpak", "common_mp.rpak"];
 
@@ -90,7 +83,7 @@ public sealed class GameMount : BaseGameMount
 
 	// CPU work done ahead of time by Prefetch (on worker threads), consumed once by the builders above on the main thread.
 	readonly ConcurrentDictionary<ulong, IModelSource> _preparedModels = new();
-	readonly ConcurrentDictionary<ulong, MaterialLoader.Prepared> _preparedMaterials = new();
+	readonly ConcurrentDictionary<ulong, IMaterialSource> _preparedMaterials = new();
 	readonly ConcurrentDictionary<ulong, ITextureSource> _preparedTextures = new();
 	readonly ConcurrentDictionary<ulong, bool> _effectMaterials = new();
 
@@ -214,65 +207,23 @@ public sealed class GameMount : BaseGameMount
 		}
 
 		IsMounted = true;
-		LastMountMilliseconds = mountTimer.ElapsedMilliseconds;
-		Log.Info( $"Apex: mounted in {LastMountMilliseconds} ms; registered {ModelRegistration.LastReport}; {MaterialRegistration.LastReport}." );
+		Log.Info( $"Apex: mounted in {mountTimer.ElapsedMilliseconds} ms; registered {ModelRegistration.LastReport}; {MaterialRegistration.LastReport}." );
 		return Task.CompletedTask;
 	}
 
-	/// <summary>How long the last <see cref="Mount"/> took, for diagnostics.</summary>
-	public long LastMountMilliseconds { get; private set; }
-
-	/// <summary>
-	/// The models ("mdl_") of <see cref="ModelPaks"/>, then the models of the base paks in
-	/// <see cref="ModelRegistration.CatalogPaks"/> (names only, see <see cref="ModelRegistration"/>).
-	/// </summary>
+	/// <summary>The models of the base paks in <see cref="ModelRegistration.CatalogPaks"/> (names only).</summary>
 	void RegisterModels( MountContext context )
 	{
-		var paths = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var models = 0;
-		foreach ( var pakName in ModelPaks )
-		{
-			if ( !_basePaks.Contains( pakName, StringComparer.OrdinalIgnoreCase ) )
-			{
-				context.AddError( $"{pakName} is not in {PakDirectory}." );
-				continue;
-			}
-
-			RPak pak;
-			try
-			{
-				pak = GetPak( pakName );
-			}
-			catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
-			{
-				context.AddError( $"{pakName} was not mounted: {e.Message}" );
-				continue;
-			}
-
-			var folder = PakFolder( pakName );
-			foreach ( var asset in pak.Assets )
-			{
-				if ( asset.Type == Mdl )
-				{
-					var path = ModelPath( folder, asset.Guid, GetModelName( pak, asset ) );
-					if ( !paths.Add( path ) )
-						continue;
-					context.Add( ResourceType.Model, path, new ModelLoader( pakName, asset ) );
-					models++;
-				}
-			}
-		}
-
 		try
 		{
-			models += ModelRegistration.Register( this, context, paths );
+			models = ModelRegistration.Register( this, context );
 		}
 		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException or InvalidOperationException )
 		{
 			context.AddError( $"Base pak models were not registered: {e.Message}" );
 		}
-
-		if ( (ModelPaks.Count > 0 || ModelRegistration.CatalogPaks.Count > 0) && models == 0 )
+		if ( models == 0 )
 			context.AddError( "No Apex Legends models were found." );
 	}
 
@@ -294,9 +245,9 @@ public sealed class GameMount : BaseGameMount
 		catch ( Exception e ) when ( e is IOException or InvalidOperationException ) { return -1; }
 	}
 
-	/// <summary>Whether a pak is one of <see cref="TexturePaks"/>, <see cref="ModelPaks"/> or <see cref="IndexPaks"/>.</summary>
+	/// <summary>Whether a pak is one of <see cref="TexturePaks"/> or <see cref="IndexPaks"/>.</summary>
 	internal static bool IsIndexedOnPurpose( string pakName ) =>
-		TexturePaks.Concat( ModelPaks ).Concat( IndexPaks ).Contains( pakName, StringComparer.OrdinalIgnoreCase );
+		TexturePaks.Concat( IndexPaks ).Contains( pakName, StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
 	/// Closes a pak opened only to read its asset table at registration. Its assets stay in the GUID index, and
@@ -343,8 +294,8 @@ public sealed class GameMount : BaseGameMount
 	}
 
 	/// <summary>
-	/// Finds an asset of any type by GUID in the indexed paks: <see cref="TexturePaks"/>, <see cref="ModelPaks"/>,
-	/// <see cref="IndexPaks"/> and every pak opened so far (map paks once a map has opened them).
+	/// Finds an asset of any type by GUID in the indexed paks: <see cref="TexturePaks"/>, <see cref="IndexPaks"/>
+	/// and every pak opened so far (map paks once a map has opened them).
 	/// </summary>
 	public bool TryFindAsset( ulong guid, out string pak, out RPak.Asset asset )
 	{
@@ -372,7 +323,7 @@ public sealed class GameMount : BaseGameMount
 		{
 			if ( _indexBuilt )
 				return;
-			foreach ( var pakName in TexturePaks.Concat( ModelPaks ).Concat( IndexPaks ).Distinct( StringComparer.OrdinalIgnoreCase ).ToArray() )
+			foreach ( var pakName in TexturePaks.Concat( IndexPaks ).Distinct( StringComparer.OrdinalIgnoreCase ).ToArray() )
 			{
 				if ( !_basePaks.Contains( pakName, StringComparer.OrdinalIgnoreCase ) )
 					continue;
@@ -405,21 +356,8 @@ public sealed class GameMount : BaseGameMount
 	string GetModelName( RPak pak, RPak.Asset asset )
 	{
 		var name = ModelSource.ReadName( pak, asset );
-		lock ( _indexGate )
-		{
-			_namedModels.Add( asset.Guid );
-			if ( ModelKey( name ) is { } key )
-				_modelNames.TryAdd( key, asset.Guid );
-		}
+		RememberModelName( asset.Guid, name );
 		return name;
-	}
-
-	/// <summary>The mount-relative path a model is (or would be) registered at, or null when no indexed pak has it.</summary>
-	public string GetModelPath( ulong guid )
-	{
-		if ( !TryFindAsset( guid, out var pakName, out var asset ) || asset.Type != Mdl )
-			return null;
-		return ModelPath( PakFolder( pakName ), guid, GetModelName( GetPak( pakName ), asset ) );
 	}
 
 	/// <summary>
@@ -437,36 +375,7 @@ public sealed class GameMount : BaseGameMount
 	/// A model by name ("mdl/props/x.rmdl", "models/props/x.vmdl" or "props/x"), from any indexed pak, cached as
 	/// <see cref="GetModel(ulong)"/>. Null when no indexed pak has it.
 	/// </summary>
-	public Model GetModel( string name )
-	{
-		if ( ModelKey( name ) is not { } key )
-			return null;
-		EnsureIndex();
-		ulong guid;
-		lock ( _indexGate )
-		{
-			if ( !_modelNames.TryGetValue( key, out guid ) )
-				guid = 0;
-		}
-		if ( guid == 0 )
-		{
-			// Read the names of the indexed models not named yet (those of map paks, say), then look again.
-			(string Pak, RPak.Asset Asset)[] unnamed;
-			lock ( _indexGate )
-				unnamed = _guidIndex.Values.Where( e => e.Asset.Type == Mdl && !_namedModels.Contains( e.Asset.Guid ) ).ToArray();
-			foreach ( var (pakName, asset) in unnamed )
-			{
-				try { GetModelName( GetPak( pakName ), asset ); }
-				catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException ) { }
-			}
-			lock ( _indexGate )
-			{
-				if ( !_modelNames.TryGetValue( key, out guid ) )
-					return null;
-			}
-		}
-		return GetModel( guid );
-	}
+	public Model GetModel( string name ) => FindModelGuid( name ) is var guid and not 0 ? GetModel( guid ) : null;
 
 	Model BuildModel( string pakName, RPak.Asset asset )
 	{
@@ -487,7 +396,7 @@ public sealed class GameMount : BaseGameMount
 		catch ( Exception e ) when ( e is NotSupportedException or InvalidDataException or IOException )
 		{
 			Log.Warning( $"{path}: {e.Message} Using a placeholder." );
-			return ModelLoader.CreateFallback( path, null );
+			return ModelLoader.CreateFallback( path );
 		}
 		finally
 		{
@@ -592,7 +501,8 @@ public sealed class GameMount : BaseGameMount
 				{
 					IMaterialSource source;
 					using ( LoadStats.Measure( "material read" ) ) source = MaterialSource.Open( this, GetPak( pakName ), asset );
-					_preparedMaterials[asset.Guid] = MaterialLoader.Prepare( this, source, GetMaterialPath( asset.Guid ) );
+					MaterialLoader.Prepare( this, source );
+					_preparedMaterials[asset.Guid] = source;
 				}
 				catch ( Exception e ) when ( e is NotSupportedException or InvalidDataException or IOException )
 				{

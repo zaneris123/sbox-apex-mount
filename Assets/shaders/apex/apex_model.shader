@@ -81,11 +81,8 @@ public struct ApexModel : ISurface
 	float LightmapScale = 1;
 	float UseColorAlpha;
 	float R2AlphaReference = 0.5;
-	bool FogEnabled = true;
 
 	// The material's CBufUberStatic, used as its shader set's features say (MaterialLoader)
-	float R2Unlit;
-	float R2Hidden;                                        // atmosphere effect cards, left out
 	float4 R2AlbedoTint = 1;                               // c_albedoTint, c_opacity
 	float4 R2EmissiveTint = 1;                             // c_emissiveTint, c_useAlphaModulateEmissive
 	float4 R2AlphaEdgeFade = float4( 0, 1, 1, 0 );         // exponent, inner, outer, enabled
@@ -210,7 +207,6 @@ public struct ApexModel : ISurface
 		o.Emission = r.Emissive;
 		o.Opacity = r.Opacity;
 		o.AlphaTestReference = R2AlphaReference;
-		o.Unlit = R2Unlit > 0.5;
 	}
 
 	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
@@ -288,29 +284,18 @@ public struct ApexModel : ISurface
 	public float4 Shade<L : ISurfaceLighting>( SurfaceInput<Varyings> i, L lighting, inout SurfaceOutput o )
 	{
 #if PROGRAM != VFX_PROGRAM_VS
-		if ( R2Hidden > 0.5 )
-			discard;
 		ApexRead r = Read( i );
 		Output( r, o );
 		// The engine tests an opaque material's alpha after Shade; a blended one keeps its alpha, so it's tested here
 		if ( AlphaTest && ( Translucent || Additive ) )
 			clip( r.Opacity - R2AlphaReference );
-		bool fog = FogEnabled && lighting.FogEnabled();
+		bool fog = lighting.FogEnabled();
 
 		if ( Additive )
 		{
 			// Godrays, glows and atmosphere cards: unlit, added to the frame, faded by the fog in front of them
 			float transmittance = fog ? Fog::Transmittance( i.Position, i.ScreenPosition.xy ) : 1.0;
 			return float4( ( r.Color * r.Opacity + r.Emissive * r.EmissiveAlpha ) * transmittance, 1.0 );
-		}
-
-		if ( R2Unlit > 0.5 )
-		{
-			// Unlit uber shaders (sky domes, vista and cloud cards): albedo and emissive as they are, fogged, premultiplied
-			float3 unlit = fog ? Fog::Apply( i.Position, i.ScreenPosition.xy, r.Color ) : r.Color;
-			if ( Translucent )
-				return float4( unlit * r.Opacity + r.Emissive * r.EmissiveAlpha, r.Opacity );
-			return float4( unlit + r.Emissive, 1.0 );
 		}
 
 		float3 indirect = 0;

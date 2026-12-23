@@ -53,19 +53,18 @@ public static class MaterialCatalog
 
 	/// <summary>
 	/// The materials (not <see cref="ExcludeFolders"/>) and textures of a pak. Only headers, names and texture GUID arrays
-	/// are read, grouped by the Oodle block they're in (see <see cref="ForBlocks"/>), the groups through
+	/// are read, grouped by the Oodle block they're in (see <see cref="RPak.ForEachByBlock"/>), the groups through
 	/// <paramref name="parallelFor"/> (count, body) when given.
 	/// </summary>
 	public static PakEntries Read( RPak pak, Action<int, Action<int>> parallelFor )
 	{
 		var mats = pak.Assets.Where( MaterialAsset.CanRead ).ToArray();
 		var texs = pak.Assets.Where( a => a.Type == Txtr && TextureAsset.CanRead( a ) ).ToArray();
-		var pageStarts = PageStarts( pak );
 
 		// Headers of both kinds together, as they share pages.
 		var matHeaders = new byte[mats.Length][];
 		var texHeaders = new byte[texs.Length][];
-		ForBlocks( mats.Length + texs.Length, i => i < mats.Length ? mats[i].Header : texs[i - mats.Length].Header, pageStarts, parallelFor, i =>
+		pak.ForEachByBlock( mats.Length + texs.Length, i => i < mats.Length ? mats[i].Header : texs[i - mats.Length].Header, parallelFor, i =>
 		{
 			try
 			{
@@ -81,8 +80,8 @@ public static class MaterialCatalog
 			: new RPak.PagePtr( BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( o ) ), BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( o + 4 ) ) );
 
 		var names = new string[mats.Length];
-		ForBlocks( mats.Length, i => Ptr( matHeaders[i], 0x18 ) is { Index: 0, Offset: 0 } ? new RPak.PagePtr( -1, -1 ) : Ptr( matHeaders[i], 0x18 ),
-			pageStarts, parallelFor, i =>
+		pak.ForEachByBlock( mats.Length, i => Ptr( matHeaders[i], 0x18 ) is { Index: 0, Offset: 0 } ? new RPak.PagePtr( -1, -1 ) : Ptr( matHeaders[i], 0x18 ),
+			parallelFor, i =>
 			{
 				try
 				{
@@ -99,8 +98,8 @@ public static class MaterialCatalog
 			var (t, s) = (Ptr( matHeaders[i], 0x60 ), Ptr( matHeaders[i], 0x68 ));
 			return t.Index == s.Index && t.Index >= 0 && s.Offset > t.Offset ? Math.Min( (s.Offset - t.Offset) / 8, 64 ) : 0;
 		}
-		ForBlocks( mats.Length, i => matHeaders[i] is null || IsExcluded( names[i] ) || SlotCount( i ) == 0 ? new RPak.PagePtr( -1, -1 ) : Ptr( matHeaders[i], 0x60 ),
-			pageStarts, parallelFor, i =>
+		pak.ForEachByBlock( mats.Length, i => matHeaders[i] is null || IsExcluded( names[i] ) || SlotCount( i ) == 0 ? new RPak.PagePtr( -1, -1 ) : Ptr( matHeaders[i], 0x60 ),
+			parallelFor, i =>
 			{
 				try
 				{
@@ -133,49 +132,6 @@ public static class MaterialCatalog
 			textures.Add( new TextureEntry( texs[i].Guid, BinaryPrimitives.ReadUInt16LittleEndian( h.AsSpan( 0x08 ) ), h[0x1D], h[0x18] ) );
 		}
 		return new PakEntries( materials.ToArray(), textures.ToArray() );
-	}
-
-	/// <summary>Each page's absolute position in the decompressed pak: the pages fill it up to <see cref="RPak.DecompressedSize"/>.</summary>
-	static long[] PageStarts( RPak pak )
-	{
-		var starts = new long[pak.PageCount];
-		var end = pak.DecompressedSize;
-		for ( var i = starts.Length - 1; i >= 0; i-- )
-		{
-			end -= pak.PageSize( i );
-			starts[i] = end;
-		}
-		return starts;
-	}
-
-	/// <summary>Oodle paks decompress in 16 MiB blocks after the 0x80 byte header (see OodleBlockReader).</summary>
-	const long BlockSize = 0x1000000;
-
-	/// <summary>
-	/// Runs <paramref name="body"/> for every index with a valid pointer, grouped by Oodle block so each block is decoded
-	/// about once: the groups in parallel (when <paramref name="parallelFor"/> is given), each group's reads in page order.
-	/// </summary>
-	static void ForBlocks( int count, Func<int, RPak.PagePtr> pointer, long[] pageStarts, Action<int, Action<int>> parallelFor, Action<int> body )
-	{
-		var groups = Enumerable.Range( 0, count )
-			.Select( i => (Index: i, Pointer: pointer( i )) )
-			.Where( x => x.Pointer.IsValid && x.Pointer.Index < pageStarts.Length )
-			.Select( x => (x.Index, Position: pageStarts[x.Pointer.Index] + x.Pointer.Offset) )
-			.GroupBy( x => (x.Position - RPak.HeaderSize) / BlockSize )
-			.Select( g => g.OrderBy( x => x.Position ).Select( x => x.Index ).ToArray() )
-			.ToArray();
-		if ( parallelFor is null || groups.Length < 2 )
-		{
-			foreach ( var group in groups )
-				foreach ( var i in group )
-					body( i );
-			return;
-		}
-		parallelFor( groups.Length, g =>
-		{
-			foreach ( var i in groups[g] )
-				body( i );
-		} );
 	}
 
 	// ---- mount paths ----------------------------------------------------------------------------------------------

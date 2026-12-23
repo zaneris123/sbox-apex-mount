@@ -28,9 +28,6 @@ public interface IModelSource
 	/// </summary>
 	IReadOnlyList<float> LodSwitchPoints { get; }
 
-	/// <summary>The model's view (render) bounds in model space, or null to compute them from the vertices.</summary>
-	BBox? Bounds { get; }
-
 	/// <summary>Decoded animations to add to the model (parent-local transforms per bone, in <see cref="Bones"/> order). May be null.</summary>
 	IReadOnlyList<ModelAnimationData> Animations { get; }
 
@@ -55,10 +52,9 @@ public sealed record ModelSkin( string Name, int[] Materials );
 
 /// <summary>
 /// One bone of an RMDL skeleton. <see cref="Position"/> and <see cref="Rotation"/> are relative to the parent (the
-/// mstudiobone_t pos and quat, used as is: x, y, z, w). <see cref="PoseToBone"/> is the inverse bind matrix (3x4, row major:
-/// M11 M12 M13 M14 / M21 ... as in Source's matrix3x4_t) when the format has it; the loader doesn't need it.
+/// mstudiobone_t pos and quat, used as is: x, y, z, w).
 /// </summary>
-public sealed record ModelBone( string Name, int Parent, Vector3 Position, Rotation Rotation, float[] PoseToBone = null );
+public sealed record ModelBone( string Name, int Parent, Vector3 Position, Rotation Rotation );
 
 /// <summary>
 /// One render mesh, in model space (bind pose). Arrays are per vertex and of equal length except where noted.
@@ -77,12 +73,6 @@ public sealed record ModelMeshData(
 
 internal static class ModelSource
 {
-	/// <summary>Build every LOD of the model (default). False: LOD 0 only, as before (for load-time comparisons).</summary>
-	internal static bool AllLods = true;
-
-	/// <summary>Expose skin families as material groups (default). False: skin family 0 only, as before.</summary>
-	internal static bool SkinGroups = true;
-
 	/// <summary>
 	/// Reads a model asset and its geometry. <paramref name="mount"/> resolves the starpaks the vertex data streams from.
 	/// </summary>
@@ -100,12 +90,12 @@ internal static class ModelSource
 
 		var bones = m.Bones.Select( b => new ModelBone( b.Name, b.Parent,
 			new Vector3( b.Position.x, b.Position.y, b.Position.z ),
-			new Rotation( b.Rotation.X, b.Rotation.Y, b.Rotation.Z, b.Rotation.W ), b.PoseToBone ) ).ToArray();
+			new Rotation( b.Rotation.X, b.Rotation.Y, b.Rotation.Z, b.Rotation.W ) ) ).ToArray();
 
 		// Material slots: entry i is slot i's material in skin family 0. Other families' materials follow, once each.
 		var slotCount = m.Skins.Length > 0 ? m.Skins[0].Length : m.MaterialGuids.Length;
 		var materials = Enumerable.Range( 0, slotCount )
-			.Select( i => m.GetMaterialGuid( new ModelAsset.Mesh( i, 0, 0, default ), 0 ) ).ToList();
+			.Select( i => m.GetMaterialGuid( new ModelAsset.Mesh( i, 0 ), 0 ) ).ToList();
 		var skins = ReadSkins( mount, m, slotCount, materials );
 		// A slot no skin draws: an unlit effect (light shaft, glow, hologram) in every skin. Its meshes are left out.
 		bool Hidden( int slot ) => (uint)slot < (uint)slotCount && (skins is null
@@ -131,7 +121,7 @@ internal static class ModelSource
 						meshes.Add( new ModelMeshData( b, mi, lod, mesh.MaterialIndex,
 							Vec3( g.Positions ), Vec3( g.Normals ), Vec4( g.Tangents ), Vec2( g.Uv0 ), Vec2( g.Uv1 ),
 							RemapBones( g.BoneIndices, m.LodBoneOrder ), g.BoneWeights,
-							g.Indices.Select( x => (int)x ).ToArray(), g.Colors ) );
+							g.Indices, g.Colors ) );
 					}
 				}
 			}
@@ -143,7 +133,7 @@ internal static class ModelSource
 		IReadOnlyList<ModelAnimationData> animations;
 		using ( LoadStats.Measure( "model animations" ) ) animations = ModelAnimations.Read( mount, pak, m );
 
-		return new Adapter( m.Name, bones, m.BodyParts.Select( p => p.Name ).ToArray(), meshes, materials, switches, null, animations, skins, ReadCollision( m ), ReadHitboxes( m ) );
+		return new Adapter( m.Name, bones, m.BodyParts.Select( p => p.Name ).ToArray(), meshes, materials, switches, animations, skins, ReadCollision( m ), ReadHitboxes( m ) );
 	}
 
 	/// <summary>The model's collision; without it when it can't be read, as the model is still worth having.</summary>
@@ -180,8 +170,6 @@ internal static class ModelSource
 	/// </summary>
 	static ModelMesh[][] ReadLods( RPak pak, ModelAsset m, Func<string, StarPak> getStarPak )
 	{
-		if ( !AllLods )
-			return [ModelMesh.ReadLod( pak, m, getStarPak, 0 )];
 		var groups = m.Geometry.Groups;
 		var lodCount = Math.Max( 1, m.Geometry.LodCount );
 		var decoded = new ModelMesh.Lod[groups.Length][];
@@ -220,7 +208,7 @@ internal static class ModelSource
 	/// </summary>
 	static ModelSkin[] ReadSkins( GameMount mount, ModelAsset m, int slotCount, List<ulong> materials )
 	{
-		if ( m.Skins.Length < 2 || !SkinGroups )
+		if ( m.Skins.Length < 2 )
 			return null;
 		var indexOf = new Dictionary<ulong, int>();
 		for ( var i = 0; i < materials.Count; i++ )
@@ -232,7 +220,7 @@ internal static class ModelSource
 			var slots = new int[slotCount];
 			for ( var slot = 0; slot < slotCount; slot++ )
 			{
-				var guid = f == 0 ? materials[slot] : m.GetMaterialGuid( new ModelAsset.Mesh( slot, 0, 0, default ), f );
+				var guid = f == 0 ? materials[slot] : m.GetMaterialGuid( new ModelAsset.Mesh( slot, 0 ), f );
 				if ( mount.IsEffectMaterial( guid ) )
 				{
 					slots[slot] = -1;
@@ -323,6 +311,6 @@ internal static class ModelSource
 	/// <summary>A plain <see cref="IModelSource"/> for adapting whatever ModelAsset and ModelMesh return.</summary>
 	public sealed record Adapter( string Name, IReadOnlyList<ModelBone> Bones, IReadOnlyList<string> BodyParts,
 		IReadOnlyList<ModelMeshData> Meshes, IReadOnlyList<ulong> MaterialGuids, IReadOnlyList<float> LodSwitchPoints,
-		BBox? Bounds, IReadOnlyList<ModelAnimationData> Animations = null, IReadOnlyList<ModelSkin> Skins = null,
+		IReadOnlyList<ModelAnimationData> Animations = null, IReadOnlyList<ModelSkin> Skins = null,
 		ModelCollision Collision = null, IReadOnlyList<ModelHitboxSet> HitboxSets = null ) : IModelSource;
 }

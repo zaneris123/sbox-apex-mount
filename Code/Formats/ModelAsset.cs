@@ -83,33 +83,17 @@ public sealed class ModelAsset
 	/// <summary>The fixed part of the studiohdr; the source file name follows it.</summary>
 	public const int StudioHeaderSize = 0xF4;
 
-	public readonly record struct Bone( int Index, string Name, int Parent, uint Flags, Vector3 Position, Quaternion Rotation,
-		Vector3 EulerRotation, Vector3 Scale, float[] PoseToBone, string SurfaceProp, uint Contents, int ProcType )
-	{
-		/// <summary>
-		/// The pose-to-bone (inverse bind) matrix as a row-vector <see cref="Matrix4x4"/> (System.Numerics
-		/// convention). The stored form is Source's 3x4 row-major <c>matrix3x4_t</c> (column 3 = translation).
-		/// </summary>
-		public Matrix4x4 PoseToBoneMatrix => PoseToBone == null ? Matrix4x4.Identity : new Matrix4x4(
-			PoseToBone[0], PoseToBone[4], PoseToBone[8], 0,
-			PoseToBone[1], PoseToBone[5], PoseToBone[9], 0,
-			PoseToBone[2], PoseToBone[6], PoseToBone[10], 0,
-			PoseToBone[3], PoseToBone[7], PoseToBone[11], 1 );
-
-		public override string ToString() => $"{Index} {Name} parent {Parent}";
-	}
+	/// <summary>A bone, with its bind pose relative to its parent.</summary>
+	public readonly record struct Bone( string Name, int Parent, Vector3 Position, Quaternion Rotation, Vector3 Scale );
 
 	/// <param name="MaterialIndex">Skin ref index; the material GUID is <see cref="GetMaterialGuid"/>.</param>
 	/// <param name="MeshId">Running mesh index over the whole model (bodyparts, models, meshes in order). This is
 	/// the index of the matching mesh in each geometry LOD (see <see cref="ModelMesh"/>).</param>
-	public readonly record struct Mesh( int MaterialIndex, int MeshId, uint Unknown04, Vector3 Center );
+	public readonly record struct Mesh( int MaterialIndex, int MeshId );
 
 	/// <param name="Meshes">The model's meshes (studiohdr model +0x04 count). Their <see cref="Mesh.MeshId"/>s index
 	/// the geometry LOD meshes.</param>
-	/// <param name="VariantMeshes">Extra copies of the mesh list (studiohdr model +0x06 count of them, each
-	/// <c>Meshes.Length</c> long, mesh ids restarting at 0). Only seen on fx "blendshape" models; they have no
-	/// geometry of their own in the LOD data. Usually empty.</param>
-	public sealed record Model( string Name, Mesh[] Meshes, Mesh[][] VariantMeshes );
+	public sealed record Model( string Name, Mesh[] Meshes );
 
 	public sealed record BodyPart( string Name, int Base, Model[] Models );
 
@@ -143,42 +127,15 @@ public sealed class ModelAsset
 		public int LodCount => LodDistances.Length;
 		/// <summary>Bytes used by the groups (end of the last group).</summary>
 		public int DataSize { get; init; }
-
-		/// <summary>The group holding <paramref name="lod"/>, or -1.</summary>
-		public int GroupForLod( int lod )
-		{
-			for ( var i = 0; i < Groups.Length; i++ )
-				if ( (Groups[i].LodMask & (1 << lod)) != 0 )
-					return i;
-			return -1;
-		}
 	}
 
 	public ulong Guid { get; private init; }
 	public string Name { get; private init; }
-	/// <summary>The 0x60 byte asset header.</summary>
-	public byte[] RawHeader { get; private init; }
 	/// <summary>
 	/// The studiohdr (RMDL data) from its start to the end of its page. All studiohdr offsets index into this. The tail
 	/// may hold unrelated data after the model.
 	/// </summary>
 	public byte[] RawStudioHdr { get; private init; }
-	public RPak.PagePtr StudioHdrPtr { get; private init; }
-
-	public uint Flags { get; private init; }
-	public uint Checksum { get; private init; }
-	public float Mass { get; private init; }
-	public string SourceFile { get; private init; }
-	public string KeyValues { get; private init; }
-
-	/// <summary>Bounds from the asset header.</summary>
-	public Vector3 BoundsMin { get; private init; }
-	public Vector3 BoundsMax { get; private init; }
-	public Vector3 HullMin { get; private init; }
-	public Vector3 HullMax { get; private init; }
-	public Vector3 ViewMin { get; private init; }
-	public Vector3 ViewMax { get; private init; }
-	public Vector3 IllumPosition { get; private init; }
 
 	public Bone[] Bones { get; private init; }
 	public BodyPart[] BodyParts { get; private init; }
@@ -190,11 +147,8 @@ public sealed class ModelAsset
 	public string[] SkinNames { get; private init; }
 	public ulong[] AnimRigGuids { get; private init; }
 	public ulong[] AnimSequenceGuids { get; private init; }
-	public int LocalSequenceCount { get; private init; }
-	public int AttachmentCount { get; private init; }
-	/// <summary>Bone indices ordered so that the first <see cref="LodBoneCounts"/>[lod] are the bones used by a LOD.</summary>
+	/// <summary>Bone indices, those every LOD uses first (+0xB4 has how many each LOD uses).</summary>
 	public int[] LodBoneOrder { get; private init; }
-	public int[] LodBoneCounts { get; private init; }
 	public StreamedGeometry Geometry { get; private init; }
 
 	/// <summary>All meshes in mesh id order (bodyparts, models, meshes).</summary>
@@ -206,22 +160,6 @@ public sealed class ModelAsset
 				foreach ( var m in bp.Models )
 					foreach ( var mesh in m.Meshes )
 						yield return mesh;
-		}
-	}
-
-	/// <summary>
-	/// The meshes shown for a bodygroup choice: one model per bodypart (<paramref name="choices"/>[bodypart], default
-	/// model 0). Each bodypart's models are alternatives (e.g. "ON"/"OFF"), so <see cref="AllMeshes"/> over-draws.
-	/// </summary>
-	public IEnumerable<Mesh> MeshesForBodyGroups( int[] choices = null )
-	{
-		for ( var i = 0; i < BodyParts.Length; i++ )
-		{
-			var models = BodyParts[i].Models;
-			if ( models.Length == 0 ) continue;
-			var c = choices != null && i < choices.Length ? Math.Clamp( choices[i], 0, models.Length - 1 ) : 0;
-			foreach ( var mesh in models[c].Meshes )
-				yield return mesh;
 		}
 	}
 
@@ -288,8 +226,7 @@ public sealed class ModelAsset
 		var p = new StudioParser( studio, where );
 		var s = studio.AsSpan();
 
-		var boneCount = p.U16( 0x74 );
-		var bones = p.ReadBones( boneCount, p.Abs( 0x76 ), p.Abs( 0x78 ), p.Abs( 0xDA ) );
+		var bones = AnimRead.ReadStudioBones( studio, where );
 
 		// Materials and skins.
 		var texCount = p.U16( 0x90 );
@@ -325,9 +262,6 @@ public sealed class ModelAsset
 		var lodBoneOrder = new int[lodBoneTotal];
 		for ( var i = 0; i < lodBoneTotal; i++ )
 			lodBoneOrder[i] = BinaryPrimitives.ReadUInt16LittleEndian( s[(lodBoneOffset + i * 2)..] );
-		var lodBoneCounts = new int[5];
-		for ( var i = 0; i < 5; i++ )
-			lodBoneCounts[i] = p.U16( 0xB4 + i * 2 );
 
 		// Geometry.
 		var groupCount = p.U16( 0xC6 );
@@ -372,29 +306,11 @@ public sealed class ModelAsset
 		if ( geometry.StarpakIndex >= 0 && dataSize > starpakSize )
 			throw new InvalidDataException( $"{where}: geometry groups ({dataSize} bytes) overrun the starpak entry ({starpakSize} bytes)." );
 
-		Vector3 V( ReadOnlySpan<byte> b, int o ) => new( BinaryPrimitives.ReadSingleLittleEndian( b[o..] ),
-			BinaryPrimitives.ReadSingleLittleEndian( b[(o + 4)..] ), BinaryPrimitives.ReadSingleLittleEndian( b[(o + 8)..] ) );
-
-		var kv = p.Abs( 0xA8 );
 		return new ModelAsset
 		{
 			Guid = asset.Guid,
 			Name = name ?? p.TryString( p.Abs( 0x08 ) ),
-			RawHeader = h,
 			RawStudioHdr = studio,
-			StudioHdrPtr = hdrPtr,
-			Flags = BinaryPrimitives.ReadUInt32LittleEndian( s ),
-			Checksum = BinaryPrimitives.ReadUInt32LittleEndian( s[4..] ),
-			Mass = BinaryPrimitives.ReadSingleLittleEndian( s[0x2C..] ),
-			SourceFile = p.TryString( p.Abs( 0xD8 ) ),
-			KeyValues = kv == 0 ? null : p.TryString( kv, 4096 ),
-			BoundsMin = V( h, 0x30 ),
-			BoundsMax = V( h, 0x3C ),
-			IllumPosition = V( s, 0x38 ),
-			HullMin = V( s, 0x44 ),
-			HullMax = V( s, 0x50 ),
-			ViewMin = V( s, 0x5C ),
-			ViewMax = V( s, 0x68 ),
 			Bones = bones,
 			BodyParts = bodyParts,
 			MaterialGuids = materials,
@@ -402,10 +318,7 @@ public sealed class ModelAsset
 			SkinNames = skinNames,
 			AnimRigGuids = animRigs,
 			AnimSequenceGuids = animSeqs,
-			LocalSequenceCount = p.U16( 0x7A ),
-			AttachmentCount = s[0x83],
 			LodBoneOrder = lodBoneOrder,
-			LodBoneCounts = lodBoneCounts,
 			Geometry = geometry,
 		};
 	}
@@ -488,61 +401,6 @@ public sealed class ModelAsset
 		public string String( int offset, string what ) =>
 			TryString( Check( offset, 1, what ) ) ?? throw new InvalidDataException( $"{_where}: no {what} at +0x{offset:X}." );
 
-		private float F( int o ) => BinaryPrimitives.ReadSingleLittleEndian( _data.AsSpan( o ) );
-		private Vector3 V3( int o ) => new( F( o ), F( o + 4 ), F( o + 8 ) );
-
-		public Bone[] ReadBones( int count, int boneOffset, int dataOffset, int linearOffset )
-		{
-			if ( count == 0 ) return Array.Empty<Bone>();
-			if ( count > 1024 )
-				throw new InvalidDataException( $"{_where}: {count} bones." );
-			Check( boneOffset, count * 0xC, "bone table" );
-			Check( dataOffset, count * 0x10, "bone data table" );
-
-			// Transforms come from the linear bone table (structure of arrays).
-			int lFlags = -1, lParent = -1, lPos = -1, lQuat = -1, lRot = -1, lPose = -1, lScale = -1;
-			if ( linearOffset != 0 )
-			{
-				Check( linearOffset, 18, "linear bone table" );
-				if ( U16( linearOffset ) != count )
-					throw new InvalidDataException( $"{_where}: linear bone table has {U16( linearOffset )} bones, expected {count}." );
-				int L( int i, int size ) => Check( linearOffset + U16( linearOffset + 2 + i * 2 ), (long)size * count, "linear bone array" );
-				lFlags = L( 0, 4 ); lParent = L( 1, 2 ); lPos = L( 2, 12 ); lQuat = L( 3, 16 ); lRot = L( 4, 12 ); lPose = L( 5, 48 ); lScale = L( 7, 12 );
-			}
-
-			var bones = new Bone[count];
-			for ( var i = 0; i < count; i++ )
-			{
-				var b = boneOffset + i * 0xC;
-				var d = dataOffset + i * 0x10;
-				var parent = (short)U16( d );
-				if ( parent < -1 || parent >= i )
-					throw new InvalidDataException( $"{_where}: bone {i} has parent {parent}." );
-				float[] pose = null;
-				Vector3 pos = default, rot = default, scale = Vector3.One;
-				var quat = Quaternion.Identity;
-				if ( lPos >= 0 )
-				{
-					pos = V3( lPos + i * 12 );
-					quat = new Quaternion( F( lQuat + i * 16 ), F( lQuat + i * 16 + 4 ), F( lQuat + i * 16 + 8 ), F( lQuat + i * 16 + 12 ) );
-					rot = V3( lRot + i * 12 );
-					scale = V3( lScale + i * 12 );
-					pose = new float[12];
-					for ( var k = 0; k < 12; k++ ) pose[k] = F( lPose + i * 48 + k * 4 );
-				}
-				bones[i] = new Bone(
-					i,
-					String( b + DecodeOffset( (ushort)U16( b + 0xA ) ), "bone name" ),
-					parent,
-					BinaryPrimitives.ReadUInt32LittleEndian( _data.AsSpan( d + 4 ) ),
-					pos, quat, rot, scale, pose,
-					TryString( b + DecodeOffset( (ushort)U16( b + 6 ) ) ),
-					BinaryPrimitives.ReadUInt32LittleEndian( _data.AsSpan( b ) ),
-					_data[d + 9] );
-			}
-			return bones;
-		}
-
 		public BodyPart[] ReadBodyParts( int count, int offset, int skinRefs )
 		{
 			Check( offset, count * 0x10, "bodypart table" );
@@ -568,15 +426,12 @@ public sealed class ModelAsset
 					for ( var k = 0; k < meshCount; k++ )
 					{
 						var me = meshOffset + k * 0x14;
-						all[k] = new Mesh( U16( me ), U16( me + 2 ), BinaryPrimitives.ReadUInt32LittleEndian( _data.AsSpan( me + 4 ) ), V3( me + 8 ) );
+						all[k] = new Mesh( U16( me ), U16( me + 2 ) );
 						if ( skinRefs > 0 && all[k].MaterialIndex >= skinRefs )
 							throw new InvalidDataException( $"{_where}: mesh {all[k].MeshId} uses material {all[k].MaterialIndex} of {skinRefs}." );
 					}
-					var meshes = all.AsSpan( 0, mainCount ).ToArray();
-					var variantMeshes = new Mesh[variants][];
-					for ( var v = 0; v < variants; v++ )
-						variantMeshes[v] = all.AsSpan( mainCount * (v + 1), mainCount ).ToArray();
-					models[m] = new Model( TryString( mo + DecodeOffset( (ushort)U16( mo ) ) ) ?? "", meshes, variantMeshes );
+					// The variants after them have no geometry of their own.
+					models[m] = new Model( TryString( mo + DecodeOffset( (ushort)U16( mo ) ) ) ?? "", all.AsSpan( 0, mainCount ).ToArray() );
 				}
 				parts[i] = new BodyPart( String( bp + DecodeOffset( (ushort)U16( bp ) ), "bodypart name" ),
 					BinaryPrimitives.ReadInt32LittleEndian( _data.AsSpan( bp + 4 ) ), models );

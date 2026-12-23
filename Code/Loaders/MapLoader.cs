@@ -39,19 +39,10 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		: IsRedirect ? $"{RequestedName} (not installed: loads {MapName})" : $"{RequestedName} (latest: {MapName})";
 
 	/// <summary>
-	/// Respawn winds triangles the other way round from the engine (the Titanfall 2 mount swaps the last two corners of
-	/// each). Turn off if the rmap's index order turns out to be the engine's already.
-	/// </summary>
-	public static bool FlipWinding { get; set; } = true;
-
-	/// <summary>
 	/// World geometry is split into square cells this many units across (by each mesh's centre), one model per cell, so
-	/// the renderer and physics can cull parts of a 50,000 unit map. 0 builds a single world model, as RespawnMapLoader does.
+	/// the renderer and physics can cull parts of a 50,000 unit map.
 	/// </summary>
-	public static float WorldCellSize { get; set; } = 8192;
-
-	/// <summary>Whether the map scenes' navmeshes generate jump and drop links (the engine's default for mount scenes).</summary>
-	public static bool GenerateNavMeshLinks { get; set; }
+	const float WorldCellSize = 8192;
 
 	/// <summary>What a world mesh is drawn with when its material can't be resolved.</summary>
 	const string FallbackMaterial = "materials/dev/reflectivity_50.vmat";
@@ -129,7 +120,7 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		// thousands of links, whose editor gizmos stall the scene view, so the links are left off: the navmesh itself
 		// stays, and its GenerateLinks setting turns them back on.
 		if ( Game.ActiveScene is { } scene )
-			scene.NavMesh.GenerateLinks = GenerateNavMeshLinks;
+			scene.NavMesh.GenerateLinks = false;
 
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var pak = Host.GetPak( PakName );
@@ -189,7 +180,7 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		BuildEnvironment( map, map.Bsp, world );
 		var entitySeconds = timer.Elapsed.TotalSeconds - entityStart;
 		Log.Info( $"{MapName}: built in {timer.Elapsed.TotalSeconds:0.0}s (read + prefetch {readSeconds:0.0}s, prefetch {prefetchSeconds:0.0}s, world {worldSeconds:0.0}s, "
-			+ $"{propCount} static props of {models.Count(m => m.Value is not null)} models {propSeconds:0.0}s). Props: {PropTimes}, entities {entitySeconds:0.0}s. Stages: {LoadStats.Report()}. Cache: {Host.CacheReport()}" );
+			+ $"{propCount} static props of {models.Count(m => m.Value is not null)} models {propSeconds:0.0}s), entities {entitySeconds:0.0}s. Stages: {LoadStats.Report()}. Cache: {Host.CacheReport()}" );
 	}
 
 	// ------------------------------------------------------------------------------------------------------------
@@ -244,14 +235,8 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 			var mesh = meshes[m];
 			if ( mesh.Positions is not { Length: > 0 } || mesh.Indices is not { Length: >= 3 } || (!mesh.Visible && !mesh.Solid) )
 				continue;
-			if ( mesh.Faded && !DrawFadedOverlays )
-				continue;
-			var cellKey = (0, 0);
-			if ( WorldCellSize > 0 )
-			{
-				var bounds = BBox.FromPoints( mesh.Positions );
-				cellKey = ((int)MathF.Floor( bounds.Center.x / WorldCellSize ), (int)MathF.Floor( bounds.Center.y / WorldCellSize ));
-			}
+			var center = BBox.FromPoints( mesh.Positions ).Center;
+			var cellKey = ((int)MathF.Floor( center.x / WorldCellSize ), (int)MathF.Floor( center.y / WorldCellSize ));
 			if ( !cells.TryGetValue( cellKey, out var cell ) )
 				cells[cellKey] = cell = new Cell();
 			cell.Meshes.Add( m );
@@ -268,7 +253,7 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		geometry.Tags.Add( "world" );
 		foreach ( var ((x, y), cell) in cellList )
 		{
-			var name = WorldCellSize > 0 ? $"world_{x}_{y}" : "world";
+			var name = $"world_{x}_{y}";
 			var builder = Model.Builder.WithName( $"apex/maps/{MapName}/{name}.vmdl" );
 			var hasRender = false;
 			foreach ( var (key, vertices, indices, bounds) in cell.Batches )
@@ -301,21 +286,6 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 
 	static string MaterialKey( MapWorldMesh mesh ) =>
 		mesh.MaterialGuid != 0 ? mesh.MaterialGuid.ToString( "x16" ) : mesh.MaterialName?.ToLowerInvariant() ?? "";
-
-	/// <summary>
-	/// How far an overlay (map mesh flag 0x10: decals, glass, blend layers) is lifted off the surface it lies on, along its
-	/// normals. Overlays share their surface's plane exactly; Respawn draws them after it with a depth bias, which their
-	/// materials carry (the decal raster state, F_R2DECAL), so by default they aren't moved.
-	/// </summary>
-	internal static float OverlayLift { get; set; }
-
-	/// <summary>
-	/// Whether overlays that fade by vertex alpha are drawn (blend layers, drips, bolt decals). The vertices carry their
-	/// colour and apex_model.shader fades blended materials by its alpha, so they fade into the surface beneath as in the
-	/// game; off, they're left out and the surfaces beneath show as they are. Overlays with full vertex alpha (glass, signs,
-	/// painted decals, stains) are drawn either way.
-	/// </summary>
-	internal static bool DrawFadedOverlays { get; set; } = true;
 
 	/// <summary>
 	/// A cell's meshes merged by batch key (<paramref name="batchKeys"/>, per mesh: its material, and its lightmap page
@@ -369,8 +339,6 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 					var uv = mesh.Uv0 is { } uvs && v < uvs.Length ? uvs[v] : Vector2.Zero;
 					var lightmapUv = mesh.LightmapUv is { } lightmapUvs && v < lightmapUvs.Length ? lightmapUvs[v] : Vector2.Zero;
 					var color = mesh.Colors is { } colors && v < colors.Length ? colors[v] : 0xFFFFFFFFu;
-					if ( mesh.Overlay && OverlayLift != 0 )
-						position += normal * OverlayLift;
 					batch.Vertices[first + v] = new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
 					{
 						TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 ),
@@ -415,8 +383,8 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 			if ( (uint)a >= (uint)vertexCount || (uint)b >= (uint)vertexCount || (uint)c >= (uint)vertexCount )
 				a = b = c = 0;
 			target[t] = offset + a;
-			target[t + 1] = offset + (FlipWinding ? c : b);
-			target[t + 2] = offset + (FlipWinding ? b : c);
+			target[t + 1] = offset + c;
+			target[t + 2] = offset + b;
 		}
 	}
 
@@ -484,13 +452,9 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		// and colliders aren't each brought up as they're added.
 		var parent = new GameObject( false, "static_props" ) { Parent = world, IsStatic = true };
 		var placed = 0;
-		long tModel = 0, tObject = 0, tRenderer = 0, tCollider = 0;
 		foreach ( var prop in props )
 		{
-			var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
 			var model = GetModel( models, prop.ModelName, prop.ModelGuid );
-			var t1 = System.Diagnostics.Stopwatch.GetTimestamp();
-			tModel += t1 - t0;
 			if ( model is null )
 				continue;
 			var go = new GameObject( true, PropName( prop.ModelName, prop.ModelGuid ) )
@@ -502,32 +466,19 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 				WorldScale = prop.Scale > 0 ? prop.Scale : 1,
 			};
 			go.Tags.Add( "world" );
-			var t2 = System.Diagnostics.Stopwatch.GetTimestamp();
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = model;
 			// Material groups are named after the model's skin families ("default", "blue", ...).
 			if ( prop.Skin > 0 && prop.Skin < model.MaterialGroupCount )
 				renderer.MaterialGroup = model.GetMaterialGroupName( prop.Skin );
-			var t3 = System.Diagnostics.Stopwatch.GetTimestamp();
 			// Plants, cables and decals are placed as solid too, but their models have nothing to collide with.
 			if ( prop.Solid && model.Physics is { Parts.Count: > 0 } )
 				go.AddComponent<ModelCollider>().Model = model;
-			var t4 = System.Diagnostics.Stopwatch.GetTimestamp();
-			tObject += t2 - t1;
-			tRenderer += t3 - t2;
-			tCollider += t4 - t3;
 			placed++;
 		}
-		var t5 = System.Diagnostics.Stopwatch.GetTimestamp();
 		parent.Enabled = true;
-		var tEnable = System.Diagnostics.Stopwatch.GetTimestamp() - t5;
-		static double Sec( long ticks ) => ticks / (double)System.Diagnostics.Stopwatch.Frequency;
-		PropTimes = $"prop models {Sec( tModel ):0.0}s, prop objects {Sec( tObject ):0.0}s, prop renderers {Sec( tRenderer ):0.0}s, prop colliders {Sec( tCollider ):0.0}s, prop enable {Sec( tEnable ):0.0}s";
 		return placed;
 	}
-
-	/// <summary>The last build's static prop sub-stage times, for the build log.</summary>
-	internal static string PropTimes { get; private set; } = "";
 
 	Model GetModel( Dictionary<(ulong Guid, string Name), Model> models, string name, ulong guid )
 	{
@@ -551,7 +502,6 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		return model;
 	}
 
-	/// <summary>Whether a model is one of Respawn's editor-only helpers ("mdl/dev/mp_spawn.rmdl", "mdl/dev/editor_ref.rmdl").</summary>
 	/// <summary>Classes of model-less entities left out of "point_entities": already lights, or editor/AI build data.</summary>
 	static readonly string[] SkippedPointPrefixes =
 	[
@@ -570,7 +520,8 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		return true;
 	}
 
-	internal static bool IsEditorHelperModel( string modelName )
+	/// <summary>Whether a model is one of Respawn's editor-only helpers ("mdl/dev/mp_spawn.rmdl", "mdl/dev/editor_ref.rmdl").</summary>
+	static bool IsEditorHelperModel( string modelName )
 	{
 		var name = modelName.Replace( '\\', '/' ).TrimStart( '/' );
 		return name.StartsWith( "mdl/dev/", StringComparison.OrdinalIgnoreCase ) || name.StartsWith( "models/dev/", StringComparison.OrdinalIgnoreCase );

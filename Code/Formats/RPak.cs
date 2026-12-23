@@ -47,15 +47,12 @@ public sealed partial class RPak
 		public int StarpakIndex => StarpakOffset == -1 ? -1 : (int)(StarpakOffset & 0xFFF);
 		public long StarpakDataOffset => StarpakOffset & ~0xFFFL;
 		public int OptStarpakIndex => OptStarpakOffset == -1 ? -1 : (int)(OptStarpakOffset & 0xFFF);
-		public long OptStarpakDataOffset => OptStarpakOffset & ~0xFFFL;
 	}
 
 	/// <summary>The pak's name: the base pak's file name, also for a patched pak ("common.rpak").</summary>
 	public string Name { get; }
 	/// <summary>The file this pak was read from: the newest patch ("common(01).rpak") or the base pak.</summary>
 	public string FileName { get; }
-	/// <summary>The older pak files a patched pak is rebuilt from (empty when not patched).</summary>
-	public string[] PatchedFiles { get; } = [];
 	/// <summary>How the pages of a patched pak are rebuilt (null when not patched).</summary>
 	public RPakPatch Patch { get; }
 	public ushort Flags { get; }
@@ -98,9 +95,6 @@ public sealed partial class RPak
 		}
 		return reason == null;
 	}
-
-	/// <summary>The number of older paks a pak patches (0 for a base pak).</summary>
-	public static int PatchCount( ReadOnlySpan<byte> header ) => BinaryPrimitives.ReadUInt16LittleEndian( header[0x50..] );
 
 	/// <summary>
 	/// The base pak name of a pak file name: "common(01).rpak" gives "common.rpak". Other names are returned as is.
@@ -239,7 +233,6 @@ public sealed partial class RPak
 		var inputs = new RPakPatch.Input[patchCount + 1];
 		inputs[0] = new RPakPatch.Input( fileName, ownPages, ( p, d ) => _data.Read( _pageAreaStart + p, d ) );
 		_older = new PakData[patchCount];
-		PatchedFiles = new string[patchCount];
 		for ( var i = 0; i < patchCount; i++ )
 		{
 			var number = BinaryPrimitives.ReadUInt16LittleEndian( patchHeader.AsSpan( 8 + 16 * patchCount + 2 * i ) );
@@ -250,7 +243,6 @@ public sealed partial class RPak
 			if ( older.CompressedSize != compressed || older.DecompressedSize != decompressed )
 				throw new InvalidDataException( $"{fileName} patches a different version of {olderName} (sizes {older.CompressedSize}/{older.DecompressedSize}, expected {compressed}/{decompressed})." );
 			_older[i] = older;
-			PatchedFiles[i] = olderName;
 			inputs[i + 1] = new RPakPatch.Input( olderName, older.DecompressedSize - HeaderSize, ( p, d ) => older.Read( HeaderSize + p, d ) );
 		}
 
@@ -361,6 +353,33 @@ public sealed partial class RPak
 		if ( !pointer.IsValid || pointer.Index >= _pages.Length || pointer.Offset + (long)length > _pageSizes[pointer.Index] )
 			throw new InvalidDataException( $"{Name}: invalid page read {pointer} + {length}." );
 		return _pages[pointer.Index] + pointer.Offset;
+	}
+
+	/// <summary>
+	/// Runs <paramref name="body"/> for every index with a valid pointer, grouped by the Oodle block it points into so each
+	/// is decompressed about once: the groups through <paramref name="parallelFor"/> (count, body) when given, each group's
+	/// reads in page order. common.rpak's headers are spread over all its ~96 blocks (1.6 GB decompressed), so reading them
+	/// in asset order decompresses blocks many times over.
+	/// </summary>
+	public void ForEachByBlock( int count, Func<int, PagePtr> pointer, Action<int, Action<int>> parallelFor, Action<int> body )
+	{
+		var groups = Enumerable.Range( 0, count )
+			.Select( i => (Index: i, Pointer: pointer( i )) )
+			.Where( x => x.Pointer.IsValid && x.Pointer.Index < _pages.Length )
+			.Select( x => (x.Index, Position: _pages[x.Pointer.Index] + x.Pointer.Offset) )
+			.GroupBy( x => (x.Position - HeaderSize) / OodleBlockReader.DefaultBlockSize )
+			.Select( g => g.OrderBy( x => x.Position ).Select( x => x.Index ).ToArray() )
+			.ToArray();
+		void Group( int g )
+		{
+			foreach ( var i in groups[g] )
+				body( i );
+		}
+		if ( parallelFor is null || groups.Length < 2 )
+			for ( var g = 0; g < groups.Length; g++ )
+				Group( g );
+		else
+			parallelFor( groups.Length, Group );
 	}
 
 	public PagePtr ReadPointer( PagePtr pointer, int offset )

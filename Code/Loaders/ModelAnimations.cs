@@ -32,23 +32,6 @@ public sealed record ModelAnimationData( string Name, float Fps, bool Looping, b
 /// </summary>
 internal static class ModelAnimations
 {
-	/// <summary>Set to false to build models without animations (faster loads).</summary>
-	public static bool Enabled { get; set; } = true;
-
-	/// <summary>
-	/// Frames kept per animation. 0 (the default) keeps every frame. A positive value resamples longer animations to at
-	/// most this many frames over the same duration (the frame rate drops accordingly), for anyone who wants to bound the
-	/// cost of the long cinematic sequences; it changes the data, so it is off unless set.
-	/// </summary>
-	public static int MaxFrames { get; set; } = 0;
-
-	/// <summary>
-	/// Also adds the other entries of blend grids (a run's strafe directions, an aim grid's up and down poses) as animations
-	/// named <c>&lt;sequence&gt;_blend&lt;index&gt;</c>, the index being the entry's place in the grid
-	/// (<c>row * columns + column</c>). The sequence's own name plays the entry at parameter values 0 (<see cref="DefaultEntry"/>).
-	/// </summary>
-	public static bool BlendEntries { get; set; } = true;
-
 	/// <summary>Counts over every model built since the mount started, for the log.</summary>
 	static int _models, _sequences, _failed, _frames;
 	public static string LastReport => $"{_sequences} animations on {_models} models ({_frames} frames, {_failed} sequences failed)";
@@ -60,7 +43,7 @@ internal static class ModelAnimations
 	/// <summary>The model's animations, or an empty list (never throws for a bad sequence or rig).</summary>
 	public static IReadOnlyList<ModelAnimationData> Read( GameMount mount, RPak pak, ModelAsset model )
 	{
-		if ( !Enabled || model.Bones is not { Length: > 0 } )
+		if ( model.Bones is not { Length: > 0 } )
 			return Array.Empty<ModelAnimationData>();
 
 		var errors = new List<string>();
@@ -124,7 +107,9 @@ internal static class ModelAnimations
 				var seq = sequences[i];
 				var main = DefaultEntry( seq );
 				results[i] = Decode( seq, main, jobs[i].Guid, jobs[i].Skeleton, model.Bones, references[i] );
-				if ( !BlendEntries || seq.Anims.Length < 2 ) return;
+				if ( seq.Anims.Length < 2 ) return;
+				// The other entries of a blend grid (a run's strafe directions, an aim grid's up and down poses) are added as
+				// <sequence>_blend<index>, the index being the entry's place in the grid (row * columns + column).
 				// Entries often repeat one animation (a jump that looks the same in every direction): each is added once.
 				var added = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { seq.Anims[main].Name };
 				for ( var e = 0; e < seq.Anims.Length; e++ )
@@ -210,12 +195,7 @@ internal static class ModelAnimations
 		AnimBoneTransform Compose( AnimBoneTransform t, int j ) => reference is null ? t : DeltaReferences.Compose( reference[j], t );
 		var fps = float.IsFinite( anim.Fps ) && anim.Fps > 0 ? anim.Fps : 30f;
 		var count = Math.Max( 1, anim.FrameCount );
-		var step = 1;
-		if ( MaxFrames > 0 && count > MaxFrames )
-			step = (count + MaxFrames - 1) / MaxFrames;
-		var kept = (count - 1) / step + 1;
-
-		// As AnimSequence.GetFrame( frame, target ): channels the animation doesn't store take the model's bind pose (some
+		// Channels the animation doesn't store take the model's bind pose (some
 		// rigs store theirs at 1/100 scale), and bones the sequence doesn't have stay at the model's bind pose (or no change
 		// for a delta). The bone map and initial pose are built once per sequence.
 		var map = seq.BoneMap( target );
@@ -228,8 +208,8 @@ internal static class ModelAnimations
 			bind[i] = delta ? Identity : ToTransform( AnimBoneTransform.FromBind( target[i] ), Identity, false );
 
 		using var decodeScope = LoadStats.Measure( "anim frame decode" );
-		var wanted = new int[kept];
-		for ( var k = 0; k < kept; k++ ) wanted[k] = Math.Min( k * step, count - 1 );
+		var wanted = new int[count];
+		for ( var k = 0; k < count; k++ ) wanted[k] = k;
 		var decoded = anim.GetFrames( wanted, initial );
 
 		// Bones whose transform is the same in every frame are converted once; the others once per frame, reusing the
@@ -248,7 +228,7 @@ internal static class ModelAnimations
 		}
 		var stride = animated.Count;
 		var varying = decoded.Varying.Length;
-		var samples = new Transform[kept * stride];
+		var samples = new Transform[count * stride];
 		for ( var a = 0; a < stride; a++ )
 		{
 			var i = animated[a];
@@ -256,7 +236,7 @@ internal static class ModelAnimations
 			var s = slot[j];
 			var previous = default( AnimBoneTransform );
 			var converted = default( Transform );
-			for ( var k = 0; k < kept; k++ )
+			for ( var k = 0; k < count; k++ )
 			{
 				var t = decoded.Values[k * varying + s];
 				if ( k == 0 || !AnimBoneTransform.SameBits( t, previous ) )
@@ -268,7 +248,7 @@ internal static class ModelAnimations
 			}
 		}
 
-		return new ModelAnimationData( ShortName( seq.Name, guid ), fps / step, seq.Looping, delta, kept, baseFrame, animated.ToArray(), samples );
+		return new ModelAnimationData( ShortName( seq.Name, guid ), fps, seq.Looping, delta, count, baseFrame, animated.ToArray(), samples );
 	}
 
 	/// <summary>

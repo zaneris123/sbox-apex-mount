@@ -34,22 +34,21 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 	internal static Material ErrorMaterial => Material.Load( "materials/error.vmat" );
 
 	/// <summary>Builds the material: <see cref="Prepare"/> then <see cref="Finish"/>.</summary>
-	internal static Material Create( GameMount mount, IMaterialSource source, string name ) =>
-		Finish( mount, Prepare( mount, source, name ), name );
-
-	/// <summary>A material's CPU work, done: its textures read ahead, so <see cref="Finish"/> only uploads them.</summary>
-	internal sealed record Prepared( IMaterialSource Source );
+	internal static Material Create( GameMount mount, IMaterialSource source, string name )
+	{
+		Prepare( mount, source );
+		return Finish( mount, source, name );
+	}
 
 	/// <summary>
 	/// The CPU half of building a material: reads the textures it binds (their mips, not decoded) so a map can prepare its
 	/// materials in parallel. Thread-safe.
 	/// </summary>
-	internal static Prepared Prepare( GameMount mount, IMaterialSource source, string name )
+	internal static void Prepare( GameMount mount, IMaterialSource source )
 	{
 		foreach ( var texture in Textures( source ) )
 			if ( texture != 0 )
 				mount.PrefetchTexture( texture );
-		return new Prepared( source );
 	}
 
 	/// <summary>
@@ -79,9 +78,8 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 	/// (sbox-mounts, RespawnAssets.CreateMaterial and ApplyRenderState): Respawn's textures in their own slots, flat or
 	/// plain stand-ins for the ones a material lacks, and its draw state as shader features.
 	/// </summary>
-	internal static Material Finish( GameMount mount, Prepared prepared, string name )
+	internal static Material Finish( GameMount mount, IMaterialSource source, string name )
 	{
-		var source = prepared.Source;
 		var material = Material.Create( name, ShaderPath, false );
 		// The shader name only resolves once the shader is loaded; the Shader overload loads it.
 		material ??= Material.Create( name, Shader.Load( ShaderPath ), false );

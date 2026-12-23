@@ -107,6 +107,21 @@ public sealed class DxilShader
 		}
 	}
 
+	/// <summary>The material textures a shader container names: register (space 0) to name. Null when it can't be read.</summary>
+	public static Dictionary<int, string> ReadTextureNames( byte[] container )
+	{
+		if ( Bitcode( container, "STAT", out _ ) is not { } stat )
+			return null;
+		var module = new DxilModuleReader( stat );
+		if ( !module.Parse( false ) )
+			return null;
+		var names = new Dictionary<int, string>();
+		foreach ( var ((kind, _), (name, space, register)) in module.Resources() )
+			if ( kind == 0 && space == 0 )
+				names.TryAdd( register, name );
+		return names;
+	}
+
 	/// <summary>The LLVM bitcode of a DXIL program part (DXIL or STAT) and its shader kind (0 pixel, 1 vertex, ...), or null.</summary>
 	static byte[] Bitcode( byte[] container, string part, out uint kind )
 	{
@@ -426,8 +441,6 @@ public sealed class DxilShader
 			var type = (int)f[slot++];
 			return (id, type);
 		}
-
-		int TypeOfValue( int id ) => id >= 0 && id < _values.Count ? _values[id].Type : -1;
 
 		void Add( int code, int type, int[] operands, int sub = 0, int callee = -1 ) =>
 			_values.Add( new Value { Code = code, Type = type, Operands = operands, Sub = sub, Callee = callee } );

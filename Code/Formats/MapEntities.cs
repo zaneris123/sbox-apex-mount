@@ -17,19 +17,11 @@ namespace ApexMount.Formats;
 /// applied in the order yaw, then pitch, then roll (the usual <c>AngleMatrix</c> convention).
 /// </para>
 /// </summary>
-/// <param name="ModelIndex">Index into <see cref="MapEntities.ModelNames"/>.</param>
 /// <param name="ModelName">The model path, like <c>mdl/levels_terrain/mp_lobby/x.rmdl</c>.</param>
 /// <param name="ModelGuid">The GUID of the model's <c>mdl_</c> asset (<see cref="MapEntities.GuidFromPath"/> of the name).</param>
 /// <param name="Solid">Source solid type (6 = VPhysics, 0 = not solid).</param>
-/// <param name="Flags">Static prop flags byte.</param>
 /// <param name="Skin">Model skin index.</param>
-/// <param name="CubemapIndex">Index of the cubemap (env_cubemap order) the prop uses.</param>
-/// <param name="FadeScale">Forced fade scale; -1 for the default.</param>
-/// <param name="LightingOrigin">Point used for lighting the prop.</param>
-/// <param name="Raw">The whole 64 byte record, for fields not decoded yet.</param>
-public sealed record StaticProp(
-	Vector3 Origin, Vector3 Angles, float Scale, int ModelIndex, string ModelName, ulong ModelGuid,
-	byte Solid, byte Flags, ushort Skin, ushort CubemapIndex, float FadeScale, Vector3 LightingOrigin, byte[] Raw );
+public readonly record struct StaticProp( Vector3 Origin, Vector3 Angles, float Scale, string ModelName, ulong ModelGuid, byte Solid, ushort Skin );
 
 /// <summary>
 /// Entities and static props of an Apex Legends map.
@@ -43,8 +35,8 @@ public sealed record StaticProp(
 /// starpaks.</item>
 /// <item><c>r2\maps\&lt;map&gt;_{env,fx,script,snd,spawn}.ent</c> (<c>ENTITIES02</c> KeyValues text) in client_temp.</item>
 /// </list>
-/// The rmap asset in <c>&lt;map&gt;.rpak</c> does not hold or reference any of this, so <see cref="FromMap"/> finds the
-/// companion paks by name.
+/// The rmap asset in <c>&lt;map&gt;.rpak</c> does not hold or reference any of this, so <see cref="MapAsset"/> finds
+/// the companion paks by name.
 /// </para>
 /// <para>
 /// <c>wrap</c> header (0x28 bytes): name pointer, data pointer, u32 low GUID bits, u32 compressed size (0 = stored),
@@ -65,40 +57,16 @@ public sealed class MapEntities
 	/// <summary>All entities: the BSP entity lump first (worldspawn first), then the .ent files.</summary>
 	public List<IReadOnlyDictionary<string, string>> Entities { get; } = new();
 
-	/// <summary>Where each entity in <see cref="Entities"/> came from ("bsp", "env", "fx", "script", "snd", "spawn").</summary>
-	public List<string> EntitySources { get; } = new();
-
 	public List<string> ModelNames { get; } = new();
 	public List<StaticProp> StaticProps { get; } = new();
-	public int StaticPropVersion { get; private set; }
-
-	public MapEntities() { }
-
-	/// <summary>
-	/// Parses raw files: any number of entity texts (BSP lump 0 or <c>.ent</c> files) and an optional game lump (BSP lump 0x23).
-	/// </summary>
-	public MapEntities( IEnumerable<(string Source, byte[] Text)> entityTexts, byte[] gameLump )
-	{
-		foreach ( var (source, text) in entityTexts )
-			AddEntities( text, source );
-		if ( gameLump != null )
-			ReadGameLump( gameLump );
-	}
-
-	/// <summary>Parses one entity text (lump 0 or a .ent file) and a game lump.</summary>
-	public MapEntities( byte[] entityText, byte[] gameLump ) : this( new[] { ("bsp", entityText) }, gameLump ) { }
 
 	// ------------------------------------------------------------------ entities
 
 	/// <summary>Adds the entities of a KeyValues text (an optional <c>ENTITIES0x</c> header line, then <c>{ "k" "v" ... }</c> blocks).</summary>
-	public void AddEntities( byte[] text, string source )
+	public void AddEntities( byte[] text )
 	{
 		if ( text == null ) return;
-		foreach ( var e in ParseEntities( text ) )
-		{
-			Entities.Add( e );
-			EntitySources.Add( source );
-		}
+		Entities.AddRange( ParseEntities( text ) );
 	}
 
 	public static List<IReadOnlyDictionary<string, string>> ParseEntities( byte[] data )
@@ -131,20 +99,6 @@ public sealed class MapEntities
 		return list;
 	}
 
-	/// <summary>Parses a Source "x y z" vector (origin, angles) from an entity key; null if missing or malformed.</summary>
-	public static Vector3? ParseVector( IReadOnlyDictionary<string, string> entity, string key )
-	{
-		if ( !entity.TryGetValue( key, out var v ) ) return null;
-		var p = v.Split( ' ', StringSplitOptions.RemoveEmptyEntries );
-		if ( p.Length < 3 ) return null;
-		var ci = System.Globalization.CultureInfo.InvariantCulture;
-		if ( float.TryParse( p[0], System.Globalization.NumberStyles.Float, ci, out var x )
-			&& float.TryParse( p[1], System.Globalization.NumberStyles.Float, ci, out var y )
-			&& float.TryParse( p[2], System.Globalization.NumberStyles.Float, ci, out var z ) )
-			return new Vector3( x, y, z );
-		return null;
-	}
-
 	// ------------------------------------------------------------------ static props
 
 	/// <summary>Reads a game lump (BSP lump 0x23) and its <c>sprp</c> entry. Entry offsets are file absolute, so the
@@ -167,7 +121,6 @@ public sealed class MapEntities
 
 	public void ReadStaticProps( ReadOnlySpan<byte> d, int version )
 	{
-		StaticPropVersion = version;
 		var nameCount = BinaryPrimitives.ReadInt32LittleEndian( d );
 		var p = 4;
 		for ( var i = 0; i < nameCount; i++, p += 128 )
@@ -177,6 +130,8 @@ public sealed class MapEntities
 			ModelNames.Add( Encoding.ASCII.GetString( z < 0 ? name : name[..z] ) );
 		}
 		var guids = ModelNames.Select( GuidFromPath ).ToArray();
+		static Vector3 Vector( ReadOnlySpan<byte> b ) => new( BinaryPrimitives.ReadSingleLittleEndian( b ),
+			BinaryPrimitives.ReadSingleLittleEndian( b[4..] ), BinaryPrimitives.ReadSingleLittleEndian( b[8..] ) );
 
 		var propCount = BinaryPrimitives.ReadInt32LittleEndian( d[p..] );
 		p += 12;
@@ -186,22 +141,11 @@ public sealed class MapEntities
 
 		for ( var i = 0; i < propCount; i++, p += Stride )
 		{
-			var r = d.Slice( p, Stride ).ToArray();
-			float F( int o ) => BinaryPrimitives.ReadSingleLittleEndian( r.AsSpan( o ) );
-			var model = BinaryPrimitives.ReadUInt16LittleEndian( r.AsSpan( 28 ) );
-			StaticProps.Add( new StaticProp(
-				new Vector3( F( 0 ), F( 4 ), F( 8 ) ),
-				new Vector3( F( 12 ), F( 16 ), F( 20 ) ),
-				F( 24 ),
-				model,
-				model < ModelNames.Count ? ModelNames[model] : null,
-				model < guids.Length ? guids[model] : 0,
-				r[30], r[31],
-				BinaryPrimitives.ReadUInt16LittleEndian( r.AsSpan( 32 ) ),
-				BinaryPrimitives.ReadUInt16LittleEndian( r.AsSpan( 34 ) ),
-				F( 36 ),
-				new Vector3( F( 40 ), F( 44 ), F( 48 ) ),
-				r ) );
+			var r = d.Slice( p, Stride );
+			var model = BinaryPrimitives.ReadUInt16LittleEndian( r[28..] );
+			StaticProps.Add( new StaticProp( Vector( r ), Vector( r[12..] ), BinaryPrimitives.ReadSingleLittleEndian( r[24..] ),
+				model < ModelNames.Count ? ModelNames[model] : null, model < guids.Length ? guids[model] : 0,
+				r[30], BinaryPrimitives.ReadUInt16LittleEndian( r[32..] ) ) );
 		}
 	}
 
@@ -290,24 +234,6 @@ public sealed class MapEntities
 	/// <summary>The entity files that come with a map, in load order.</summary>
 	public static readonly string[] EntFileSuffixes = { "env", "fx", "script", "snd", "spawn" };
 
-	/// <summary>
-	/// Loads a map's entities and static props.
-	/// </summary>
-	/// <param name="mapPak">The map pak (<c>mp_rr_x.rpak</c>); its name gives the map name.</param>
-	/// <param name="rmap">The pak's rmap asset (only used to check that this is a map pak; may be default).</param>
-	/// <param name="paks">Opens another pak by file name, e.g. <c>mp_lobby_client_temp.rpak</c>; may return null.</param>
-	/// <param name="starPaks">Opens a starpak by its stored path, e.g. <c>paks/Win64/pc_all.starpak</c>; may return null.</param>
-	public static MapEntities FromMap( RPak mapPak, RPak.Asset rmap, Func<string, RPak> paks, Func<string, StarPak> starPaks )
-	{
-		var map = System.IO.Path.GetFileNameWithoutExtension( mapPak.Name );
-		var files = new Dictionary<string, WrapFile>( StringComparer.OrdinalIgnoreCase );
-		foreach ( var pak in new[] { mapPak, paks?.Invoke( map + "_client_perm.rpak" ), paks?.Invoke( map + "_client_temp.rpak" ) } )
-			if ( pak != null )
-				foreach ( var f in ListWrapFiles( pak ) )
-					if ( f.Path != null ) files.TryAdd( f.Path, f );
-		return FromWrapFiles( map, files, starPaks );
-	}
-
 	/// <summary>Builds a map's entities and props from its wrapped files (keyed by path with forward slashes).</summary>
 	public static MapEntities FromWrapFiles( string map, IReadOnlyDictionary<string, WrapFile> files, Func<string, StarPak> starPaks )
 	{
@@ -315,9 +241,9 @@ public sealed class MapEntities
 		string Lump( int id ) => $"r2/maps/{map}.bsp.{id:X4}.bsp_lump.client";
 
 		var result = new MapEntities();
-		result.AddEntities( Get( Lump( 0 ) ), "bsp" );
+		result.AddEntities( Get( Lump( 0 ) ) );
 		foreach ( var suffix in EntFileSuffixes )
-			result.AddEntities( Get( $"r2/maps/{map}_{suffix}.ent" ), suffix );
+			result.AddEntities( Get( $"r2/maps/{map}_{suffix}.ent" ) );
 		var gameLump = Get( Lump( 0x23 ) );
 		if ( gameLump != null )
 			result.ReadGameLump( gameLump );

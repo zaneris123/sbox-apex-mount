@@ -62,11 +62,7 @@ public sealed class ModelMesh
 
 	/// <summary>Index of this mesh in its LOD (maps to the studiohdr mesh with the same index).</summary>
 	public int MeshIndex { get; init; }
-	public ulong VertexFlags { get; init; }
 	public int VertexCount { get; init; }
-	public int Stride { get; init; }
-	/// <summary>Unknown u16 at mesh +0x0E (kept for merging with the studiohdr side).</summary>
-	public int Unknown0E { get; init; }
 
 	/// <summary>xyz per vertex.</summary>
 	public float[] Positions { get; init; }
@@ -86,11 +82,9 @@ public sealed class ModelMesh
 	/// <summary>4 per vertex summing to 1, or null when the mesh is not skinned.</summary>
 	public float[] BoneWeights { get; init; }
 	/// <summary>Triangle list.</summary>
-	public uint[] Indices { get; init; }
+	public int[] Indices { get; init; }
 	/// <summary>Material index if known (set by the caller from the studiohdr), else -1.</summary>
 	public int MaterialIndex { get; set; } = -1;
-
-	public override string ToString() => $"mesh {MeshIndex}: flags {VertexFlags:X} {VertexCount} verts, {Indices.Length / 3} tris";
 
 	// ------------------------------------------------------------------ reading (studiohdr side lives in ModelAsset)
 
@@ -105,25 +99,6 @@ public sealed class ModelMesh
 					m.MaterialIndex = meshes[m.MeshIndex].MaterialIndex;
 		return lods;
 	}
-
-	/// <summary>
-	/// The meshes of one LOD (default LOD 0). <see cref="MaterialIndex"/> is set from the studiohdr mesh with the same
-	/// mesh id (a skin ref index; use <see cref="ModelAsset.GetMaterialGuid"/> for the material).
-	/// </summary>
-	public static ModelMesh[] ReadLod( RPak pak, ModelAsset model, Func<string, StarPak> resolveStarPak, int lod = 0 )
-	{
-		var group = model.Geometry.GroupForLod( lod );
-		if ( group < 0 )
-			throw new InvalidDataException( $"{model.Name}: no geometry group holds LOD {lod}." );
-		foreach ( var l in ReadGroup( pak, model, group, resolveStarPak ) )
-			if ( l.LodIndex == lod )
-				return l.Meshes;
-		throw new InvalidDataException( $"{model.Name}: group {group} does not contain LOD {lod}." );
-	}
-
-	/// <summary>Convenience: parses the asset with <see cref="ModelAsset.Read"/> and returns LOD 0.</summary>
-	public static ModelMesh[] ReadLod0( RPak pak, RPak.Asset asset, Func<string, StarPak> resolveStarPak ) =>
-		ReadLod( pak, ModelAsset.Read( pak, asset ), resolveStarPak, 0 );
 
 	// ------------------------------------------------------------------ group data
 
@@ -176,7 +151,6 @@ public sealed class ModelMesh
 		var flags = BinaryPrimitives.ReadUInt64LittleEndian( d[m..] );
 		var vertexCount = BinaryPrimitives.ReadInt32LittleEndian( d[(m + 8)..] );
 		int stride = BinaryPrimitives.ReadUInt16LittleEndian( d[(m + 0xC)..] );
-		int unknown = BinaryPrimitives.ReadUInt16LittleEndian( d[(m + 0xE)..] );
 		var indexOffset = m + 0x10 + BinaryPrimitives.ReadInt32LittleEndian( d[(m + 0x10)..] );
 		var indexCount = (int)(BinaryPrimitives.ReadUInt32LittleEndian( d[(m + 0x14)..] ) & 0x0FFFFFFF);
 		var vertexOffset = m + 0x18 + BinaryPrimitives.ReadInt32LittleEndian( d[(m + 0x18)..] );
@@ -188,7 +162,7 @@ public sealed class ModelMesh
 		if ( vertexOffset + (long)vertexCount * stride > data.Length || indexOffset + (long)indexCount * 2 > data.Length )
 			throw new InvalidDataException( "mesh buffers run past the group data" );
 
-		var indices = new uint[indexCount];
+		var indices = new int[indexCount];
 		for ( var i = 0; i < indexCount; i++ )
 			indices[i] = BinaryPrimitives.ReadUInt16LittleEndian( d[(indexOffset + i * 2)..] );
 
@@ -299,7 +273,7 @@ public sealed class ModelMesh
 
 		return new ModelMesh
 		{
-			MeshIndex = meshIndex, VertexFlags = flags, VertexCount = vertexCount, Stride = stride, Unknown0E = unknown,
+			MeshIndex = meshIndex, VertexCount = vertexCount,
 			Positions = positions, Normals = normals, Tangents = tangents, Colors = colors, Uv0 = uv0, Uv1 = uv1,
 			BoneIndices = bones, BoneWeights = weights, Indices = indices,
 		};

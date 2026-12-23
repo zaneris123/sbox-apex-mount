@@ -20,27 +20,27 @@ internal sealed class TextureLoader( string pakName, ulong guid ) : ResourceLoad
 	}
 
 	/// <summary>
-	/// The s&amp;box format for a Respawn format index, with the bytes per block and the block's width in pixels.
+	/// The s&amp;box format for a Respawn format index.
 	/// s&amp;box has no separate sRGB block formats, so both halves of each pair map to the same one (as the
 	/// Titanfall 2 mount does).
 	/// </summary>
-	internal static (ImageFormat Format, int BlockBytes, int BlockSize) GetFormat( int format ) => format switch
+	static ImageFormat GetFormat( int format ) => format switch
 	{
-		0 or 1 => (ImageFormat.DXT1, 8, 4),
-		2 or 3 => (ImageFormat.DXT3, 16, 4),
-		4 or 5 => (ImageFormat.DXT5, 16, 4),
-		6 or 7 => (ImageFormat.ATI1N, 8, 4),
-		8 or 9 => (ImageFormat.ATI2N, 16, 4),
-		10 or 11 => (ImageFormat.BC6H, 16, 4),
-		12 or 13 => (ImageFormat.BC7, 16, 4),
-		31 or 32 => (ImageFormat.RGBA8888, 4, 1),
-		53 => (ImageFormat.I8, 1, 1),
-		_ => (ImageFormat.None, 0, 0),
+		0 or 1 => ImageFormat.DXT1,
+		2 or 3 => ImageFormat.DXT3,
+		4 or 5 => ImageFormat.DXT5,
+		6 or 7 => ImageFormat.ATI1N,
+		8 or 9 => ImageFormat.ATI2N,
+		10 or 11 => ImageFormat.BC6H,
+		12 or 13 => ImageFormat.BC7,
+		31 or 32 => ImageFormat.RGBA8888,
+		53 => ImageFormat.I8,
+		_ => ImageFormat.None,
 	};
 
 	internal static Texture Create( ITextureSource source, string name )
 	{
-		var format = GetFormat( source.Format ).Format;
+		var format = GetFormat( source.Format );
 		if ( format == ImageFormat.None )
 		{
 			Log.Warning( $"{name}: texture format {source.Format} is not supported." );

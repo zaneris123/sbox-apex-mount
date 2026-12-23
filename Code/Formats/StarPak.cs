@@ -42,11 +42,7 @@ public sealed partial class StarPak : IDisposable
 	public readonly record struct Entry( long Offset, long Size );
 
 	public string Path { get; }
-	public int Version { get; }
 	public long Length { get; }
-
-	/// <summary>The trailing index, sorted by offset.</summary>
-	public IReadOnlyList<Entry> Entries => _entries;
 
 	private readonly Entry[] _entries;
 	private readonly Stream _stream;
@@ -62,9 +58,9 @@ public sealed partial class StarPak : IDisposable
 		ReadAt( 0, head );
 		if ( BinaryPrimitives.ReadUInt32LittleEndian( head ) != Magic )
 			throw new InvalidDataException( $"{path}: not a starpak." );
-		Version = BinaryPrimitives.ReadInt32LittleEndian( head.AsSpan( 4 ) );
-		if ( Version != 1 )
-			throw new InvalidDataException( $"{path}: starpak version {Version} is not supported." );
+		var version = BinaryPrimitives.ReadInt32LittleEndian( head.AsSpan( 4 ) );
+		if ( version != 1 )
+			throw new InvalidDataException( $"{path}: starpak version {version} is not supported." );
 
 		ReadAt( Length - 8, head );
 		var count = BinaryPrimitives.ReadInt64LittleEndian( head );
@@ -130,43 +126,6 @@ public sealed partial class StarPak : IDisposable
 		var buffer = new byte[length];
 		ReadAt( position, buffer );
 		return buffer;
-	}
-
-	/// <summary>
-	/// Reads one entry that holds a single stream of <paramref name="decompressedSize"/> bytes (raw or Oodle).
-	/// The stored size is taken from the index when the entry is in it.
-	/// </summary>
-	public byte[] ReadEntry( long offset, long decompressedSize )
-	{
-		var storedSize = TryGetEntry( offset, out var e ) ? e.Size : -1;
-		return ReadSegment( DataOffset( offset ), decompressedSize, storedSize, out _ );
-	}
-
-	/// <summary>
-	/// Reads an entry made of consecutive 4 KiB aligned segments (a texture's streamed mips, largest first) and returns
-	/// them concatenated. <paramref name="storedSizes"/> are the allocated sizes in bytes if known (for textures,
-	/// <c>(pages + 1) * 4096</c> from the header), or empty.
-	/// </summary>
-	public byte[] ReadEntry( long offset, ReadOnlySpan<long> decompressedSizes, ReadOnlySpan<long> storedSizes = default )
-	{
-		long total = 0;
-		foreach ( var s in decompressedSizes )
-			total += s;
-		if ( total > Array.MaxLength )
-			throw new NotSupportedException( $"{Path}: entry too large ({total} bytes)." );
-
-		var result = new byte[total];
-		var position = DataOffset( offset );
-		long written = 0;
-		for ( var i = 0; i < decompressedSizes.Length; i++ )
-		{
-			var stored = i < storedSizes.Length ? storedSizes[i] : -1;
-			var data = ReadSegment( position, decompressedSizes[i], stored, out var used );
-			data.CopyTo( result.AsSpan( (int)written ) );
-			written += data.Length;
-			position += stored > 0 ? stored : AlignToPage( used );
-		}
-		return result;
 	}
 
 	/// <summary>

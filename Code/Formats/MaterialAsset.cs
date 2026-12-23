@@ -6,28 +6,6 @@ using System.Text;
 
 namespace ApexMount.Formats;
 
-/// <summary>Vertex/shader family of a material (header byte 0x9E). Names follow Respawn's four-letter codes.</summary>
-public enum MaterialShaderType : byte
-{
-	/// <summary>Rigid, unpacked vertices (decals, rui, some weapons).</summary>
-	RGDU = 0,
-	/// <summary>Rigid, packed vertices. The name <c>dev/empty_model_rgdp</c> has this value.</summary>
-	RGDP = 1,
-	RGDC = 2,
-	SKNU = 3,
-	/// <summary>Skinned, packed vertices. Most character and weapon materials.</summary>
-	SKNP = 4,
-	SKNC = 5,
-	WLDU = 6,
-	WLDC = 7,
-	/// <summary>Particle (unlit sprite).</summary>
-	PTCU = 8,
-	/// <summary>Particle (sprite, second kind).</summary>
-	PTCS = 9,
-	/// <summary>Seen on <c>code_private/depth_*</c> and hologram materials. Name unknown.</summary>
-	Type10 = 10,
-}
-
 /// <summary>
 /// What a material texture slot is used for. Slot meaning comes from the shader set: slot <c>i</c> is the texture
 /// register <c>t[i]</c> (space 0) of the set's vertex and pixel shaders, and the shaders' DXIL reflection names it
@@ -94,12 +72,6 @@ public readonly record struct MaterialRenderState( uint Blend, ushort Depth, ush
 	public bool IsDecal => (Raster & 0x10) != 0;
 }
 
-/// <summary>One of the five UV transforms in the uber constant buffer: uv' = (dot(uv, RotScaleX), dot(uv, RotScaleY)) + Translate.</summary>
-public readonly record struct MaterialUvTransform( float RotScaleXx, float RotScaleXy, float RotScaleYx, float RotScaleYy, float TranslateX, float TranslateY )
-{
-	public bool IsIdentity => RotScaleXx == 1 && RotScaleXy == 0 && RotScaleYx == 0 && RotScaleYy == 1 && TranslateX == 0 && TranslateY == 0;
-}
-
 /// <summary>
 /// What a blend material's second layer follows. Every blend material ("_bm") of mp_rr_freedm_skulltown.rpak and
 /// common_mp.rpak uses one of these.
@@ -163,7 +135,7 @@ public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, boo
 /// 0x84 u32     flags (L)
 /// 0x88 u64     flags2 (L)
 /// 0x90 u8[14]  render state bytes (L: blend / depth / rasterizer state)
-/// 0x9E u8      shader type, <see cref="MaterialShaderType"/> (M: rgdp name and particle/skinned split match)
+/// 0x9E u8      vertex/shader family (M): 0-2 rigid (rgdu, rgdp, rgdc), 3-5 skinned (sknu, sknp, sknc), 6-7 world, 8-9 particle
 /// 0x9F u8      unknown (4 on particles)
 /// 0xA0 u8[8]   render state bytes (L)
 /// 0xA8 u64     texture animation (txan) GUID or 0 (H)
@@ -188,29 +160,13 @@ public sealed class MaterialAsset
 	public const int SupportedHeaderSize = 0xC8;
 	public const int UberStaticBufferSize = 592;
 
-	public RPak.Asset Asset { get; }
 	public ulong Guid { get; }
 	public string Name { get; }
-	public string SurfaceProp { get; }
-	public string SurfaceProp2 { get; }
-	/// <summary>Unknown u64 at 0x00 (low confidence: a hash).</summary>
-	public ulong Unknown00 { get; }
 	/// <summary>Material snapshot (msnp) GUID at 0x08.</summary>
 	public ulong SnapshotGuid { get; }
-	public ulong DepthShadowGuid { get; }
-	public ulong DepthPrepassGuid { get; }
-	public ulong DepthVsmGuid { get; }
-	public ulong DepthShadowTightGuid { get; }
-	public ulong ColpassGuid { get; }
 	public ulong ShaderSetGuid { get; }
 	/// <summary>Texture GUID per slot (0 for an empty slot). May point into other paks.</summary>
 	public ulong[] TextureGuids { get; }
-	/// <summary>Streaming texture handle per slot; nearly always 0 in the file.</summary>
-	public ulong[] StreamingTextureGuids { get; }
-	public int Width { get; }
-	public int Height { get; }
-	public byte[] Samplers { get; }
-	public uint Unknown80 { get; }
 	public uint Flags { get; }
 
 	/// <summary>
@@ -256,22 +212,14 @@ public sealed class MaterialAsset
 		return new MaterialRenderState( BinaryPrimitives.ReadUInt32LittleEndian( h ), BinaryPrimitives.ReadUInt16LittleEndian( h.AsSpan( 0x24 ) ),
 			BinaryPrimitives.ReadUInt16LittleEndian( h.AsSpan( 0x26 ) ) );
 	}
-	public ulong Flags2 { get; }
-	public MaterialShaderType ShaderType { get; }
-	public ulong TextureAnimationGuid { get; }
-	public bool HasSpriteCardData { get; }
-	/// <summary>The whole 0xC8 byte header.</summary>
-	public byte[] RawHeader { get; }
 
-	/// <summary>CPU data version (u32 at Data + 0xC); -1 if there is no CPU data.</summary>
-	public int CpuDataVersion { get; } = -1;
 	/// <summary>Raw constant buffer bytes (592 for the uber buffer), empty if none.</summary>
 	public byte[] ConstantBuffer { get; } = Array.Empty<byte>();
 	public bool HasUberBuffer => ConstantBuffer.Length == UberStaticBufferSize;
 
 	/// <summary>Shader binding name per slot (e.g. "albedoTexture"); null until a resolve call fills it.</summary>
-	public string[] SlotNames { get; private set; }
-	/// <summary>Role per slot; filled by <see cref="ResolveSlotNames"/> or <see cref="ResolveSlotsFromUsage"/>,
+	string[] SlotNames { get; set; }
+	/// <summary>Role per slot; filled by <see cref="ResolveSlots"/>,
 	/// otherwise the low confidence <see cref="DefaultSlotRole"/> order.</summary>
 	public TextureRole[] SlotRoles { get; private set; }
 
@@ -285,10 +233,7 @@ public sealed class MaterialAsset
 		if ( !CanRead( asset ) )
 			throw new InvalidDataException( $"matl {asset.Guid:X16}: unsupported version {asset.Version} / header size {asset.HeaderSize}." );
 
-		Asset = asset;
 		var h = pak.Read( asset.Header, asset.HeaderSize );
-		RawHeader = h;
-		var s = h.AsSpan();
 		ulong U64( int o ) => BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( o ) );
 		RPak.PagePtr Ptr( int o ) => new( BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( o ) ), BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( o + 4 ) ) );
 		string Str( int o )
@@ -297,17 +242,9 @@ public sealed class MaterialAsset
 			return p.Index == 0 && p.Offset == 0 ? null : pak.ReadString( p );
 		}
 
-		Unknown00 = U64( 0x00 );
 		SnapshotGuid = U64( 0x08 );
 		Guid = U64( 0x10 );
 		Name = Str( 0x18 );
-		SurfaceProp = Str( 0x20 );
-		SurfaceProp2 = Str( 0x28 );
-		DepthShadowGuid = U64( 0x30 );
-		DepthPrepassGuid = U64( 0x38 );
-		DepthVsmGuid = U64( 0x40 );
-		DepthShadowTightGuid = U64( 0x48 );
-		ColpassGuid = U64( 0x50 );
 		ShaderSetGuid = U64( 0x58 );
 
 		var textures = Ptr( 0x60 );
@@ -316,24 +253,14 @@ public sealed class MaterialAsset
 		if ( textures.Index == streaming.Index && textures.Index >= 0 && streaming.Offset > textures.Offset )
 			count = ( streaming.Offset - textures.Offset ) / 8;
 		TextureGuids = ReadGuids( pak, textures, count );
-		StreamingTextureGuids = ReadGuids( pak, streaming, count );
 
-		Width = BinaryPrimitives.ReadUInt16LittleEndian( s[0x72..] );
-		Height = BinaryPrimitives.ReadUInt16LittleEndian( s[0x74..] );
-		Samplers = s.Slice( 0x78, 4 ).ToArray();
-		Unknown80 = BinaryPrimitives.ReadUInt32LittleEndian( s[0x80..] );
-		Flags = BinaryPrimitives.ReadUInt32LittleEndian( s[0x84..] );
-		Flags2 = U64( 0x88 );
-		ShaderType = (MaterialShaderType)h[0x9E];
-		TextureAnimationGuid = U64( 0xA8 );
-		HasSpriteCardData = U64( 0xB8 ) != 0;
+		Flags = BinaryPrimitives.ReadUInt32LittleEndian( h.AsSpan( 0x84 ) );
 
 		if ( asset.Data.IsValid && asset.Data.Index < pak.PageCount && asset.Data.Offset + 16 <= pak.PageSize( asset.Data.Index ) )
 		{
 			var d = pak.Read( asset.Data, 16 ).AsSpan();
 			var cb = new RPak.PagePtr( BinaryPrimitives.ReadInt32LittleEndian( d ), BinaryPrimitives.ReadInt32LittleEndian( d[4..] ) );
 			var size = BinaryPrimitives.ReadInt32LittleEndian( d[8..] );
-			CpuDataVersion = BinaryPrimitives.ReadInt32LittleEndian( d[12..] );
 			if ( size > 0 && size <= 0x10000 && cb.IsValid && cb.Index < pak.PageCount && cb.Offset + size <= pak.PageSize( cb.Index ) )
 				ConstantBuffer = pak.Read( cb, size );
 		}
@@ -373,8 +300,6 @@ public sealed class MaterialAsset
 	public ulong NormalGuid => GetTexture( TextureRole.Normal );
 	/// <summary>Gloss (inverse roughness, white = smooth), BC4. High confidence: <c>glossTexture</c>, usage 17. Visually confirmed.</summary>
 	public ulong GlossGuid => GetTexture( TextureRole.Gloss );
-	/// <summary>Alias of <see cref="GlossGuid"/>; roughness = 1 - gloss.</summary>
-	public ulong RoughnessOrGlossGuid => GlossGuid;
 	/// <summary>Specular colour (sRGB BC1; metals carry their colour here, dielectrics are dark grey). High confidence:
 	/// <c>specTexture</c>, usage 13. Visually confirmed.</summary>
 	public ulong SpecularGuid => GetTexture( TextureRole.Specular );
@@ -387,10 +312,6 @@ public sealed class MaterialAsset
 	/// <summary>Opacity/alpha mask, BC4 (mostly). High confidence on the name (<c>opacityMultiplyTexture</c>, usage 5);
 	/// visually an alpha mask on an fx material.</summary>
 	public ulong OpacityGuid => GetTexture( TextureRole.OpacityMultiply );
-	/// <summary>Detail texture (<c>detailTexture</c>, usage 6, BC1). Medium confidence on how it is blended.</summary>
-	public ulong DetailGuid => GetTexture( TextureRole.Detail );
-	/// <summary>Subsurface scatter thickness (<c>scatterThicknessTexture</c>, usage 28/30/31). Used on character heads.</summary>
-	public ulong ScatterThicknessGuid => GetTexture( TextureRole.ScatterThickness );
 
 	/// <summary>
 	/// Slot role when nothing better is known: the usual lit model order albedo, normal, gloss, spec, emissive, ao,
@@ -474,19 +395,6 @@ public sealed class MaterialAsset
 	};
 
 	/// <summary>
-	/// Sets <see cref="SlotRoles"/> from each texture's usage byte. <paramref name="usageOf"/> returns the usage for a
-	/// texture GUID or -1 if the texture can't be found. Medium confidence (see <see cref="RoleFromUsageType"/>).
-	/// </summary>
-	public void ResolveSlotsFromUsage( Func<ulong, int> usageOf )
-	{
-		for ( var i = 0; i < TextureGuids.Length; i++ )
-		{
-			var usage = TextureGuids[i] == 0 ? -1 : usageOf( TextureGuids[i] );
-			SlotRoles[i] = usage < 0 ? TextureRole.Unknown : RoleFromUsageType( usage );
-		}
-	}
-
-	/// <summary>
 	/// Sets <see cref="SlotNames"/> and <see cref="SlotRoles"/> from the shader set's DXIL reflection (high confidence).
 	/// <paramref name="lookup"/> finds an asset by GUID in any loaded pak. Returns false (and changes nothing) if the
 	/// shader set or its shaders can't be found or carry no reflection.
@@ -534,21 +442,6 @@ public sealed class MaterialAsset
 
 	float F( int offset ) => HasUberBuffer ? BinaryPrimitives.ReadSingleLittleEndian( ConstantBuffer.AsSpan( offset ) ) : 0f;
 
-	/// <summary>
-	/// c_uv1..c_uv5 (index 0..4) at 0x00 + 24 * index, as stored. Identity when there is no uber buffer. Which textures a
-	/// transform moves, and how its six floats are used, depends on the shader variant: on Skull Town most materials
-	/// with a non-identity c_uv1 use it for their detail textures only, some static variants apply it as
-	/// <c>(dot(uv + T, X), dot(uv + T, Y))</c>, and animated ones read X as (angle, u scale), Y as (half-float pivot,
-	/// v scale) and T as a scroll rate. <see cref="ReadShaderUse"/> reads where the shader actually samples the albedo.
-	/// </summary>
-	public MaterialUvTransform GetUvTransform( int index )
-	{
-		if ( !HasUberBuffer || index < 0 || index > 4 )
-			return new MaterialUvTransform( 1, 0, 0, 1, 0, 0 );
-		var o = index * 24;
-		return new MaterialUvTransform( F( o ), F( o + 4 ), F( o + 8 ), F( o + 12 ), F( o + 16 ), F( o + 20 ) );
-	}
-
 	/// <summary>c_opacity (0x90).</summary>
 	public float Opacity => HasUberBuffer ? F( 0x90 ) : 1f;
 	/// <summary>c_alphaTestReference (0xBC).</summary>
@@ -571,12 +464,6 @@ public sealed class MaterialAsset
 	public (float R, float G, float B) AlbedoTint => HasUberBuffer ? (F( 0x164 ), F( 0x168 ), F( 0x16C )) : (1f, 1f, 1f);
 	/// <summary>Emissive tint, yzw of c_depthBlendScalarAndL0_emissiveTint (0x174). Often 0 or HDR (> 1).</summary>
 	public (float R, float G, float B) EmissiveTint => HasUberBuffer ? (F( 0x174 ), F( 0x178 ), F( 0x17C )) : (0f, 0f, 0f);
-	/// <summary>c_uberFeatureFlags (0x180, u32).</summary>
-	public uint UberFeatureFlags => HasUberBuffer ? BinaryPrimitives.ReadUInt32LittleEndian( ConstantBuffer.AsSpan( 0x180 ) ) : 0;
-	/// <summary>c_L0_perfSpecColor (0x184), the constant spec colour used when there is no spec texture (0.038 default).</summary>
-	public (float R, float G, float B) PerfSpecColor => (F( 0x184 ), F( 0x188 ), F( 0x18C ));
-	/// <summary>x of c_L0_perfGlossAndL1_albedoTint (0x190), the constant gloss used when there is no gloss texture.</summary>
-	public float PerfGloss => F( 0x190 );
 	/// <summary>The second layer's linear albedo tint, yzw of c_L0_perfGlossAndL1_albedoTint (0x194). (1,1,1) by default.</summary>
 	public (float R, float G, float B) AlbedoTint2 => HasUberBuffer ? (F( 0x194 ), F( 0x198 ), F( 0x19C )) : (1f, 1f, 1f);
 
@@ -610,9 +497,6 @@ public sealed class MaterialAsset
 			layered ? Uv( TextureRole.Albedo2 ) : null,
 			layered ? Uv( TextureRole.LayerBlend ) : null );
 	}
-
-	public override string ToString() =>
-		$"matl {Guid:X16} '{Name}' sp={SurfaceProp} shds={ShaderSetGuid:X16} {ShaderType} textures={TextureGuids.Length} cb={ConstantBuffer.Length}";
 }
 
 /// <summary>
@@ -655,7 +539,7 @@ public static class ShaderSetReflection
 				var h = s.Pak.Read( s.Asset.Header, s.Asset.HeaderSize );
 				foreach ( var offset in new[] { 0x48, 0x40 } )
 				{
-					var names = ReadShaderTextureNames( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( offset ) ), lookup );
+					var names = ReadShaderBytecode( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( offset ) ), lookup ) is { } bytecode ? DxilShader.ReadTextureNames( bytecode ) : null;
 					if ( names == null )
 						continue;
 					result ??= new Dictionary<int, string>();
@@ -674,14 +558,6 @@ public static class ShaderSetReflection
 			lock ( Cache )
 				Cache[shaderSetGuid] = result;
 		return result;
-	}
-
-	/// <summary>Space 0 SRV register to name for one shdr asset, or null if it can't be read.</summary>
-	public static Dictionary<int, string> ReadShaderTextureNames( ulong shaderGuid, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
-	{
-		var bytecode = ReadShaderBytecode( shaderGuid, lookup );
-		var stat = bytecode == null ? null : FindDxbcPart( bytecode, "STAT" );
-		return stat == null ? null : DxilReflection.ReadSrvNames( stat );
 	}
 
 	/// <summary>A shdr asset's bytecode (a DXBC container), or null if it can't be found or read.</summary>
@@ -752,238 +628,3 @@ public static class ShaderSetReflection
 	}
 }
 
-/// <summary>
-/// Minimal LLVM 3.7 bitcode reader for DXIL program parts (DXIL/STAT). Reads only what is needed for
-/// <c>!dx.resources</c>: module level globals and constants (for metadata integer values) and module metadata.
-/// </summary>
-public static class DxilReflection
-{
-	/// <summary>Space 0 SRV register to name from a DXIL program part payload, or null.</summary>
-	public static Dictionary<int, string> ReadSrvNames( byte[] programPart )
-	{
-		// Program header: u32 version, u32 size in dwords, "DXIL", u32 dxil version, u32 bitcode offset, u32 bitcode size.
-		if ( programPart.Length < 24 || Encoding.ASCII.GetString( programPart, 8, 4 ) != "DXIL" )
-			return null;
-		var offset = 8 + BinaryPrimitives.ReadInt32LittleEndian( programPart.AsSpan( 16 ) );
-		var size = BinaryPrimitives.ReadInt32LittleEndian( programPart.AsSpan( 20 ) );
-		if ( offset < 0 || offset + (long)size > programPart.Length )
-			return null;
-		var module = new BitcodeModule( programPart.AsSpan( offset, size ).ToArray() );
-		module.Parse();
-		return module.SrvNames();
-	}
-
-	sealed class BitcodeModule
-	{
-		readonly byte[] _b;
-		long _pos;
-		readonly Dictionary<int, List<Op[]>> _blockInfo = new();
-
-		// Module values: globals/functions/aliases then module level constants. Value is the integer or null.
-		readonly List<long?> _values = new();
-		// Metadata: string, value index, or node operand list (operands are id + 1, 0 = null).
-		readonly List<object> _md = new();
-		readonly Dictionary<string, int[]> _named = new();
-
-		readonly record struct Op( int Kind, long Value ); // Kind: 0 literal, 1 fixed, 2 vbr, 3 array, 4 char6, 5 blob
-		const string Char6 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._";
-
-		public BitcodeModule( byte[] bytes ) => _b = bytes;
-
-		ulong Fixed( int n )
-		{
-			ulong v = 0;
-			for ( var i = 0; i < n; i++, _pos++ )
-			{
-				var byteIndex = (int)( _pos >> 3 );
-				if ( byteIndex >= _b.Length )
-					throw new InvalidDataException( "bitcode: read past end" );
-				v |= (ulong)( ( _b[byteIndex] >> (int)( _pos & 7 ) ) & 1 ) << i;
-			}
-			return v;
-		}
-
-		ulong Vbr( int n )
-		{
-			ulong v = 0;
-			var shift = 0;
-			while ( true )
-			{
-				var x = Fixed( n );
-				v |= ( x & ( ( 1UL << ( n - 1 ) ) - 1 ) ) << shift;
-				if ( ( x >> ( n - 1 ) ) == 0 )
-					return v;
-				shift += n - 1;
-				if ( shift > 63 )
-					throw new InvalidDataException( "bitcode: bad vbr" );
-			}
-		}
-
-		void Align32() => _pos = ( _pos + 31 ) & ~31L;
-
-		public void Parse()
-		{
-			if ( _b.Length < 4 || _b[0] != (byte)'B' || _b[1] != (byte)'C' || _b[2] != 0xC0 || _b[3] != 0xDE )
-				throw new InvalidDataException( "bitcode: bad magic" );
-			_pos = 32;
-			ReadBlock( 2, -1, new List<Op[]>(), 0, (long)_b.Length * 8 );
-		}
-
-		void ReadBlock( int width, int blockId, List<Op[]> abbrevs, int depth, long end )
-		{
-			var blockInfoTarget = -1;
-			string pendingName = null;
-			while ( _pos < end )
-			{
-				var id = (int)Fixed( width );
-				if ( id == 0 ) { Align32(); return; }
-				if ( id == 1 )
-				{
-					var newId = (int)Vbr( 8 );
-					var newWidth = (int)Vbr( 4 );
-					Align32();
-					var words = (long)Fixed( 32 );
-					var blockEnd = _pos + words * 32;
-					// Function bodies and anything below module level other than constants/metadata are skipped.
-					var wanted = newId == 0 || ( depth == 0 && newId == 8 ) || ( depth == 1 && ( newId == 11 || newId == 15 ) );
-					if ( wanted )
-					{
-						var inherited = _blockInfo.TryGetValue( newId, out var list ) ? new List<Op[]>( list ) : new List<Op[]>();
-						ReadBlock( newWidth, newId, inherited, depth + 1, blockEnd );
-					}
-					_pos = blockEnd;
-					continue;
-				}
-				if ( id == 2 )
-				{
-					var count = (int)Vbr( 5 );
-					var ops = new Op[count];
-					for ( var i = 0; i < count; i++ )
-					{
-						if ( Fixed( 1 ) == 1 ) { ops[i] = new Op( 0, (long)Vbr( 8 ) ); continue; }
-						var e = (int)Fixed( 3 );
-						ops[i] = e is 1 or 2 ? new Op( e, (long)Vbr( 5 ) ) : new Op( e, 0 );
-					}
-					if ( blockId == 0 )
-					{
-						if ( !_blockInfo.TryGetValue( blockInfoTarget, out var list ) )
-							_blockInfo[blockInfoTarget] = list = new List<Op[]>();
-						list.Add( ops );
-					}
-					else
-						abbrevs.Add( ops );
-					continue;
-				}
-
-				int code;
-				List<long> fields;
-				if ( id == 3 )
-				{
-					code = (int)Vbr( 6 );
-					var n = (int)Vbr( 6 );
-					fields = new List<long>( n );
-					for ( var i = 0; i < n; i++ )
-						fields.Add( (long)Vbr( 6 ) );
-				}
-				else
-				{
-					if ( id - 4 >= abbrevs.Count )
-						throw new InvalidDataException( "bitcode: unknown abbreviation" );
-					var abbrev = abbrevs[id - 4];
-					var all = new List<long>();
-					for ( var i = 0; i < abbrev.Length; i++ )
-					{
-						var op = abbrev[i];
-						if ( op.Kind == 3 )
-						{
-							var n = (int)Vbr( 6 );
-							var element = abbrev[++i];
-							for ( var k = 0; k < n; k++ )
-								all.Add( ReadScalar( element ) );
-						}
-						else if ( op.Kind == 5 )
-						{
-							var n = (int)Vbr( 6 );
-							Align32();
-							for ( var k = 0; k < n; k++ )
-								all.Add( (long)Fixed( 8 ) );
-							Align32();
-						}
-						else
-							all.Add( ReadScalar( op ) );
-					}
-					code = (int)all[0];
-					all.RemoveAt( 0 );
-					fields = all;
-				}
-
-				if ( blockId == 0 ) { if ( code == 1 && fields.Count > 0 ) blockInfoTarget = (int)fields[0]; continue; }
-				if ( blockId == 8 && ( code == 7 || code == 8 || code == 14 ) ) { _values.Add( null ); continue; }
-				if ( blockId == 11 )
-				{
-					if ( code == 1 ) continue; // SETTYPE
-					if ( code == 2 ) _values.Add( 0 ); // NULL
-					else if ( code == 4 && fields.Count > 0 ) { var v = fields[0]; _values.Add( ( v & 1 ) == 0 ? v >> 1 : -( v >> 1 ) ); }
-					else _values.Add( null );
-					continue;
-				}
-				if ( blockId == 15 )
-				{
-					switch ( code )
-					{
-						case 4: pendingName = ToText( fields ); break; // NAME
-						case 10: if ( pendingName != null ) _named[pendingName] = fields.ConvertAll( x => (int)x ).ToArray(); pendingName = null; break;
-						case 6: case 11: break; // KIND, ATTACHMENT
-						case 1: _md.Add( ToText( fields ) ); break; // STRING
-						case 2: _md.Add( fields.Count > 1 ? fields[1] : -1L ); break; // VALUE (type, value)
-						case 3: case 5: case 8: _md.Add( fields.ConvertAll( x => (int)x ).ToArray() ); break; // NODE
-						default: _md.Add( null ); break;
-					}
-				}
-			}
-		}
-
-		long ReadScalar( Op op ) => op.Kind switch
-		{
-			0 => op.Value,
-			1 => (long)Fixed( (int)op.Value ),
-			2 => (long)Vbr( (int)op.Value ),
-			4 => Char6[(int)Fixed( 6 )],
-			_ => throw new InvalidDataException( "bitcode: bad operand" ),
-		};
-
-		static string ToText( List<long> chars )
-		{
-			var sb = new StringBuilder( chars.Count );
-			foreach ( var c in chars )
-				sb.Append( (char)c );
-			return sb.ToString();
-		}
-
-		object Md( int idPlusOne ) => idPlusOne <= 0 || idPlusOne > _md.Count ? null : _md[idPlusOne - 1];
-
-		long? Int( int idPlusOne ) => Md( idPlusOne ) is long v && v >= 0 && v < _values.Count ? _values[(int)v] : null;
-
-		public Dictionary<int, string> SrvNames()
-		{
-			if ( !_named.TryGetValue( "dx.resources", out var roots ) || roots.Length == 0 )
-				return null;
-			if ( roots[0] < 0 || roots[0] >= _md.Count || _md[roots[0]] is not int[] top || top.Length < 1 )
-				return null;
-			var result = new Dictionary<int, string>();
-			if ( Md( top[0] ) is not int[] srvs )
-				return result;
-			foreach ( var entryId in srvs )
-			{
-				// SRV: id, variable, name, space, lower bound, range size, shape, ...
-				if ( Md( entryId ) is not int[] e || e.Length < 6 )
-					continue;
-				if ( Md( e[2] ) is not string name || Int( e[3] ) is not long space || Int( e[4] ) is not long lower )
-					continue;
-				if ( space == 0 && lower >= 0 && lower < 4096 )
-					result.TryAdd( (int)lower, name );
-			}
-			return result;
-		}
-	}
-}

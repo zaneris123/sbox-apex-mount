@@ -9,12 +9,6 @@ namespace ApexMount;
 /// <summary>A map: its world geometry, entities and static props, in Source units (inches, Z up).</summary>
 public interface IMapSource
 {
-	/// <summary>The map's name, e.g. "mp_rr_olympus_mu3".</summary>
-	string Name { get; }
-
-	/// <summary>The bounds of the world geometry (or the playable area, if the map stores that instead).</summary>
-	BBox Bounds { get; }
-
 	/// <summary>The world geometry, one entry per mesh as the map stores it. The loader batches them by material.</summary>
 	IReadOnlyList<MapWorldMesh> WorldMeshes { get; }
 
@@ -30,8 +24,7 @@ public interface IMapSource
 
 /// <summary>
 /// One world mesh. <see cref="Positions"/>, <see cref="Normals"/> and <see cref="Uv0"/> are parallel arrays (Normals and
-/// Uv0 may be null); <see cref="Indices"/> is a triangle list into them, in Respawn's winding (see
-/// <see cref="MapLoader.FlipWinding"/>). The material is referenced by <see cref="MaterialGuid"/> (0 when unknown) or
+/// Uv0 may be null); <see cref="Indices"/> is a triangle list into them, in Respawn's winding. The material is referenced by <see cref="MaterialGuid"/> (0 when unknown) or
 /// <see cref="MaterialName"/> (null when unknown). <see cref="LightmapUv"/> and <see cref="Colors"/> are parallel to
 /// <see cref="Positions"/> too (either may be null): the UV into lightmap page <see cref="LightmapPage"/> (-1 when the
 /// mesh isn't lightmapped), and the RGBA8 vertex colour as stored (red in the low byte, alpha in the top byte).
@@ -45,8 +38,6 @@ public sealed record MapWorldMesh(
 	string MaterialName,
 	bool Solid = true,
 	bool Visible = true,
-	bool Overlay = false,
-	bool Faded = false,
 	Vector2[] LightmapUv = null,
 	int LightmapPage = -1,
 	uint[] Colors = null );
@@ -62,7 +53,6 @@ public readonly record struct MapStaticProp(
 	Vector3 Origin,
 	Angles Angles,
 	float Scale,
-	int Flags,
 	int Skin = 0,
 	bool Solid = true );
 
@@ -90,7 +80,6 @@ internal static class MapSource
 	/// </summary>
 	public static IMapSource Open( GameMount mount, RPak pak, RPak.Asset asset )
 	{
-		var name = System.IO.Path.GetFileNameWithoutExtension( pak.Name ).ToLowerInvariant();
 		static void ParallelFor( int from, int to, Action<int> body ) => Sandbox.Utility.Parallel.For( from, to, body );
 
 		// The entities and the world's lumps are independent reads (Oodle and starpak streams): do them all at once.
@@ -106,7 +95,7 @@ internal static class MapSource
 				if ( i == lumps.Length )
 				{
 					using ( LoadStats.Measure( "map entities" ) )
-						entities = MapEntities.FromMap( pak, asset, n => OpenPak( mount, n ), mount.GetStarPak );
+						entities = MapEntities.FromWrapFiles( map.Name, map.Files, mount.GetStarPak );
 				}
 				else
 				{
@@ -120,7 +109,7 @@ internal static class MapSource
 		foreach ( var p in entities.StaticProps )
 		{
 			props.Add( new MapStaticProp( p.ModelName, p.ModelGuid, p.Origin,
-				new Angles( p.Angles.x, p.Angles.y, p.Angles.z ), p.Scale, p.Flags, p.Skin, p.Solid != 0 ) );
+				new Angles( p.Angles.x, p.Angles.y, p.Angles.z ), p.Scale, p.Skin, p.Solid != 0 ) );
 		}
 
 		// World geometry: the BSP's model 0, from the same wrapped lumps, one mesh per worker.
@@ -165,13 +154,11 @@ internal static class MapSource
 				// Mesh flag 0x10: a layer drawn over other world geometry (decals, glass, and "_bm_transparent" blend layers).
 				// It sits exactly on the surface beneath it, which already collides, so it isn't solid itself.
 				var overlay = !m.IsTool && !effect && (m.Flags & MapAsset.MeshFlagOverlay) != 0;
-				// Some fade into the surface by vertex alpha (blend layers, drips, bolt decals); most are fully opaque.
-				var faded = overlay && m.Colors is { } colors && Array.Exists( colors, c => (c >> 24) != 0xFF );
 				var solid = !effect && !overlay && (!m.IsTool || m.MaterialPath.Contains( "clip", StringComparison.Ordinal ));
 				converted[i] = new MapWorldMesh(
 					ToVectors( m.Positions ), m.Normals is null ? null : ToVectors( m.Normals ),
 					m.Uv0 is null ? null : ToVectors( m.Uv0 ), m.Indices, m.MaterialGuid, m.MaterialPath ?? m.MaterialName,
-					solid, !m.IsTool && !effect, overlay, faded,
+					solid, !m.IsTool && !effect,
 					m.LightmapUv is null ? null : ToVectors( m.LightmapUv ), map.LightmapPageOf( m ), m.Colors );
 			} );
 		}
@@ -182,29 +169,9 @@ internal static class MapSource
 				world.Add( w );
 		}
 
-		// Bounds of what there is: the props and the world (each mesh's bounds hold all of its points).
-		var bounds = default( BBox );
-		var first = true;
-		foreach ( var p in props )
-		{
-			bounds = first ? new BBox( p.Origin, p.Origin ) : bounds.AddPoint( p.Origin );
-			first = false;
-		}
-		for ( var i = 0; i < meshes.Count; i++ )
-		{
-			if ( converted[i] is null )
-				continue;
-			var m = meshes[i];
-			var min = new Vector3( m.Mins.X, m.Mins.Y, m.Mins.Z );
-			var max = new Vector3( m.Maxs.X, m.Maxs.Y, m.Maxs.Z );
-			bounds = first ? new BBox( min, min ) : bounds.AddPoint( min );
-			bounds = bounds.AddPoint( max );
-			first = false;
-		}
-
 		// The lighting is still to be read; the geometry has been copied out.
 		map.ReleaseGeometry();
-		return new Adapter( name, bounds, world, entities.Entities, props, map );
+		return new Adapter( world, entities.Entities, props, map );
 	}
 
 	static Vector3[] ToVectors( System.Numerics.Vector3[] source )
@@ -241,8 +208,6 @@ internal static class MapSource
 
 	/// <summary>A plain <see cref="IMapSource"/> for adapting whatever MapAsset and MapEntities return.</summary>
 	public sealed record Adapter(
-		string Name,
-		BBox Bounds,
 		IReadOnlyList<MapWorldMesh> WorldMeshes,
 		IReadOnlyList<IReadOnlyDictionary<string, string>> Entities,
 		IReadOnlyList<MapStaticProp> StaticProps,

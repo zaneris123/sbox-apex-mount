@@ -78,9 +78,6 @@ internal static class AnimRead
 	public static bool InPak( RPak pak, RPak.PagePtr p ) =>
 		!IsNull( p ) && p.IsValid && p.Index < pak.PageCount && p.Offset < pak.PageSize( p.Index );
 
-	/// <summary>Bytes from a pointer to the end of its page.</summary>
-	public static byte[] ReadToPageEnd( RPak pak, RPak.PagePtr p ) => pak.Read( p, pak.PageSize( p.Index ) - p.Offset );
-
 	/// <summary>
 	/// Bytes from a pointer up to <paramref name="end"/> (or the end of its page, if nearer), read again with more
 	/// whenever <see cref="Need"/> asks for bytes past what has been read. Reading only what the parsers touch keeps
@@ -94,8 +91,6 @@ internal static class AnimRead
 
 		/// <summary>The bytes read so far, from the pointer on.</summary>
 		public byte[] Data { get; private set; }
-		/// <summary>Bytes from the pointer to the end of its page.</summary>
-		public int Limit => _limit;
 
 		public Window( RPak pak, RPak.PagePtr at, int initial )
 		{
@@ -171,14 +166,15 @@ internal static class AnimRead
 		Check( boneOffset, count * 0xC, "bone table" );
 		Check( dataOffset, count * 0x10, "bone data table" );
 
-		int lPos = -1, lQuat = -1, lRot = -1, lPose = -1, lScale = -1;
+		// Transforms come from the linear bone table (structure of arrays).
+		int lPos = -1, lQuat = -1, lScale = -1;
 		if ( linear != 0 )
 		{
 			Check( linear, 18, "linear bone table" );
 			if ( U16( s, linear ) != count )
 				throw new InvalidDataException( $"{where}: linear bone table has {U16( s, linear )} bones, expected {count}." );
 			int L( int i, int size ) => Check( linear + U16( s, linear + 2 + i * 2 ), (long)size * count, "linear bone array" );
-			lPos = L( 2, 12 ); lQuat = L( 3, 16 ); lRot = L( 4, 12 ); lPose = L( 5, 48 ); lScale = L( 7, 12 );
+			lPos = L( 2, 12 ); lQuat = L( 3, 16 ); lScale = L( 7, 12 );
 		}
 		System.Numerics.Vector3 V3( int o ) => new( F32( s, o ), F32( s, o + 4 ), F32( s, o + 8 ) );
 
@@ -186,26 +182,18 @@ internal static class AnimRead
 		for ( var i = 0; i < count; i++ )
 		{
 			var b = boneOffset + i * 0xC;
-			var d = dataOffset + i * 0x10;
-			var parent = (short)U16( s, d );
+			var parent = (short)U16( s, dataOffset + i * 0x10 );
 			if ( parent < -1 || parent >= i )
 				throw new InvalidDataException( $"{where}: bone {i} has parent {parent}." );
-			float[] pose = null;
-			System.Numerics.Vector3 pos = default, rot = default, scale = System.Numerics.Vector3.One;
+			System.Numerics.Vector3 pos = default, scale = System.Numerics.Vector3.One;
 			var quat = System.Numerics.Quaternion.Identity;
 			if ( lPos >= 0 )
 			{
 				pos = V3( lPos + i * 12 );
 				quat = new System.Numerics.Quaternion( F32( s, lQuat + i * 16 ), F32( s, lQuat + i * 16 + 4 ), F32( s, lQuat + i * 16 + 8 ), F32( s, lQuat + i * 16 + 12 ) );
-				rot = V3( lRot + i * 12 );
 				scale = V3( lScale + i * 12 );
-				pose = new float[12];
-				for ( var k = 0; k < 12; k++ ) pose[k] = F32( s, lPose + i * 48 + k * 4 );
 			}
-			var nameOffset = b + Off( s, b + 0xA );
-			bones[i] = new ModelAsset.Bone( i, String( s, Check( nameOffset, 1, "bone name" ) ) ?? $"bone{i}", parent,
-				BinaryPrimitives.ReadUInt32LittleEndian( s.AsSpan( d + 4 ) ), pos, quat, rot, scale, pose,
-				String( s, b + Off( s, b + 6 ) ), BinaryPrimitives.ReadUInt32LittleEndian( s.AsSpan( b ) ), s[d + 9] );
+			bones[i] = new ModelAsset.Bone( String( s, Check( b + Off( s, b + 0xA ), 1, "bone name" ) ) ?? $"bone{i}", parent, pos, quat, scale );
 		}
 		return bones;
 	}

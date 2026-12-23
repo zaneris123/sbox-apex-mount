@@ -25,16 +25,7 @@ public readonly record struct AnimBoneTransform( System.Numerics.Vector3 Positio
 /// <see cref="Varying"/> have one transform per frame in <see cref="Values"/> (<c>[frame * Varying.Length + i]</c>); every
 /// other bone has the same transform, <see cref="Constant"/>, in all frames.
 /// </summary>
-public sealed record AnimFrames( int Count, AnimBoneTransform[] Constant, int[] Varying, AnimBoneTransform[] Values )
-{
-	/// <summary>Writes the whole pose of frame <paramref name="frame"/> into <paramref name="pose"/>.</summary>
-	public void GetPose( int frame, AnimBoneTransform[] pose )
-	{
-		Constant.CopyTo( pose, 0 );
-		var row = frame * Varying.Length;
-		for ( var i = 0; i < Varying.Length; i++ ) pose[Varying[i]] = Values[row + i];
-	}
-}
+public sealed record AnimFrames( int Count, AnimBoneTransform[] Constant, int[] Varying, AnimBoneTransform[] Values );
 
 /// <summary>
 /// An Apex Legends animation sequence (<c>aseq</c>, asset version 16): a Respawn <c>mstudioseqdesc</c> with its
@@ -54,84 +45,35 @@ public sealed class AnimSequence
 	public const uint FlagLooping = 0x1;
 	/// <summary>Sequence/animation flag: the data is a delta (additive) on top of another pose (<c>STUDIO_DELTA</c>).</summary>
 	public const uint FlagDelta = 0x4;
-	/// <summary>Sequence flag: additive layer applied after the base pose (<c>STUDIO_POST</c>).</summary>
-	public const uint FlagPost = 0x10;
 	/// <summary>Animation flag: no data, every bone is at its reference pose (or zero for deltas) (<c>STUDIO_ALLZEROS</c>).</summary>
 	public const uint FlagAllZeros = 0x20;
 
 	public ulong Guid { get; private init; }
 	/// <summary>Sequence name (label), e.g. <c>animseq/humans/class/medium/.../idle.rseq</c>.</summary>
 	public string Name { get; private init; }
-	/// <summary>Activity name, e.g. <c>ACT_MP_STAND_IDLE</c>, or empty.</summary>
-	public string Activity { get; private init; }
-	/// <summary>Activity id (-1 when none; resolved at runtime by name in Respawn's games).</summary>
-	public int ActivityId { get; private init; }
-	public int ActivityWeight { get; private init; }
 	/// <summary>Sequence flags (Source <c>STUDIO_*</c> values, see the constants).</summary>
 	public uint Flags { get; private init; }
 	public bool Looping => (Flags & FlagLooping) != 0;
 	public bool IsDelta => (Flags & FlagDelta) != 0;
-	public System.Numerics.Vector3 BoundsMin { get; private init; }
-	public System.Numerics.Vector3 BoundsMax { get; private init; }
-	public float FadeIn { get; private init; }
-	public float FadeOut { get; private init; }
 	/// <summary>Blend grid size (columns, rows); <see cref="Anims"/> has columns * rows entries.</summary>
 	public (int X, int Y) BlendGrid { get; private init; }
-	/// <summary>Pose parameter indices driving the blend grid (-1 when unused).</summary>
-	public (int X, int Y) BlendParams { get; private init; }
 	/// <summary>Pose parameter values at the grid's first column and row.</summary>
 	public (float X, float Y) BlendStart { get; private init; }
 	/// <summary>Pose parameter values at the grid's last column and row.</summary>
 	public (float X, float Y) BlendEnd { get; private init; }
-	/// <summary>Per-bone weights for layered sequences (null when all bones weigh 1).</summary>
-	public float[] BoneWeights { get; private init; }
 	/// <summary>The blended animations; <c>Anims[0]</c> is the one played for a non-blended sequence.</summary>
 	public AnimDesc[] Anims { get; private init; }
-	/// <summary>Assets the sequence references (asset header +0x20), typically prop models.</summary>
-	public ulong[] ReferencedGuids { get; private init; }
 	public ModelAsset.Bone[] Skeleton { get; private init; }
 
 	/// <summary>Frames per second of the first animation.</summary>
 	public float Fps => Anims.Length > 0 ? Anims[0].Fps : 30f;
 	/// <summary>Frame count of the first animation.</summary>
 	public int FrameCount => Anims.Length > 0 ? Anims[0].FrameCount : 1;
-	public float Duration => FrameCount > 1 && Fps > 0 ? (FrameCount - 1) / Fps : 0;
 
 	public override string ToString() => $"{Name} ({FrameCount} frames @ {Fps} fps{(Looping ? ", looping" : "")}, {Anims.Length} anims)";
 
 	public static bool CanRead( RPak.Asset asset ) =>
 		asset.TypeName == TypeName && asset.Version == SupportedVersion && asset.HeaderSize >= AssetHeaderSize;
-
-	/// <summary>Local bone transforms of the first animation at a frame, in <see cref="Skeleton"/> order.</summary>
-	public AnimBoneTransform[] GetFrame( int frame ) => GetFrame( frame, 0 );
-
-	/// <summary>Local bone transforms of animation <paramref name="anim"/> at a frame, in <see cref="Skeleton"/> order.</summary>
-	public AnimBoneTransform[] GetFrame( int frame, int anim ) => Anims[anim].GetFrame( frame );
-
-	/// <summary>
-	/// Local bone transforms at <paramref name="frame"/>, remapped by name onto another skeleton (typically the model's
-	/// bones when the sequence comes from a rig). Bones the sequence does not have, and channels the animation does not
-	/// store, take the target's bind pose (some rigs store their bind pose at 1/100 scale, so the target's is preferred).
-	/// </summary>
-	public AnimBoneTransform[] GetFrame( int frame, ModelAsset.Bone[] target, int anim = 0 )
-	{
-		var map = BoneMap( target );
-		var initial = new AnimBoneTransform[Skeleton.Length];
-		for ( var i = 0; i < initial.Length; i++ ) initial[i] = AnimBoneTransform.FromBind( Skeleton[i] );
-		for ( var i = 0; i < target.Length; i++ )
-			if ( map[i] >= 0 ) initial[map[i]] = AnimBoneTransform.FromBind( target[i] );
-		return Remap( Anims[anim].GetFrame( frame, initial ), target );
-	}
-
-	/// <summary>Remaps transforms in <see cref="Skeleton"/> order onto <paramref name="target"/> by bone name.</summary>
-	public AnimBoneTransform[] Remap( AnimBoneTransform[] pose, ModelAsset.Bone[] target )
-	{
-		var map = BoneMap( target );
-		var result = new AnimBoneTransform[target.Length];
-		for ( var i = 0; i < target.Length; i++ )
-			result[i] = map[i] >= 0 ? pose[map[i]] : AnimBoneTransform.FromBind( target[i] );
-		return result;
-	}
 
 	/// <summary>For each target bone, the index of the bone of the same name in <see cref="Skeleton"/>, or -1.</summary>
 	public int[] BoneMap( ModelAsset.Bone[] target )
@@ -144,10 +86,6 @@ public sealed class AnimSequence
 			map[i] = byName.TryGetValue( target[i].Name, out var j ) ? j : -1;
 		return map;
 	}
-
-	/// <summary>Reads a sequence using the bones of its rig.</summary>
-	public static AnimSequence Read( RPak pak, RPak.Asset asset, AnimRig rig, Func<ulong, (RPak Pak, RPak.Asset Asset)?> resolveAsset,
-		Func<string, StarPak> resolveStarPak ) => Read( pak, asset, rig.Bones, resolveAsset, resolveStarPak );
 
 	/// <summary>
 	/// Reads a sequence. <paramref name="skeleton"/> is the bone list the data is stored for (the rig's bones, or the
@@ -177,8 +115,6 @@ public sealed class AnimSequence
 		var name = AnimRead.InPak( pak, namePtr ) ? pak.ReadString( namePtr ) : null;
 		where = $"{pak.Name}: anim sequence {name ?? asset.Guid.ToString( "X16" )}";
 
-		var refs = AnimRead.Guids( pak, AnimRead.Ptr( h, 0x20 ), AnimRead.U16( h, 0x18 ), where );
-
 		// Streamed data: the whole starpak entry is read on first use.
 		var streamSize = AnimRead.I32( h, 0x1C );
 		Func<byte[]> stream = null;
@@ -199,7 +135,6 @@ public sealed class AnimSequence
 		}
 
 		int Off( int o ) => AnimRead.Off( d, o );
-		System.Numerics.Vector3 V3( int o ) => new( AnimRead.F32( d, o ), AnimRead.F32( d, o + 4 ), AnimRead.F32( d, o + 8 ) );
 		// Strings are read up to 512 bytes (AnimRead.String), so make that much available past their start.
 		string Str( int o ) { d = w.Need( (long)o + 512 ); return AnimRead.String( d, o ); }
 
@@ -209,16 +144,6 @@ public sealed class AnimSequence
 		d = w.Need( (long)animIndex + blendCount * 2 );
 		if ( blendCount > 1024 || animIndex + blendCount * 2 > d.Length )
 			throw new InvalidDataException( $"{where}: bad animation index ({blendCount} at 0x{animIndex:X})." );
-		var weightIndex = Off( 0x50 );
-
-		float[] weights = null;
-		if ( weightIndex != 0 && weightIndex != animIndex && skeleton.Length > 0 )
-			d = w.Need( (long)weightIndex + skeleton.Length * 4 );
-		if ( weightIndex != 0 && weightIndex != animIndex && skeleton.Length > 0 && weightIndex + skeleton.Length * 4 <= d.Length )
-		{
-			weights = new float[skeleton.Length];
-			for ( var i = 0; i < weights.Length; i++ ) weights[i] = AnimRead.F32( d, weightIndex + i * 4 );
-		}
 
 		var anims = new AnimDesc[blendCount];
 		for ( var i = 0; i < blendCount; i++ )
@@ -228,26 +153,15 @@ public sealed class AnimSequence
 		}
 
 		var label = name ?? Str( Off( 0x00 ) );
-		var activity = Str( Off( 0x02 ) ) ?? "";
 		return new AnimSequence
 		{
 			Guid = asset.Guid,
 			Name = label,
-			Activity = activity,
-			ActivityId = (short)AnimRead.U16( d, 0x08 ),
-			ActivityWeight = (short)AnimRead.U16( d, 0x0A ),
 			Flags = flags,
-			BoundsMin = V3( 0x10 ),
-			BoundsMax = V3( 0x1C ),
-			BlendParams = ((short)AnimRead.U16( d, 0x2C ), (short)AnimRead.U16( d, 0x2E )),
 			BlendStart = (AnimRead.F32( d, 0x30 ), AnimRead.F32( d, 0x34 )),
 			BlendEnd = (AnimRead.F32( d, 0x38 ), AnimRead.F32( d, 0x3C )),
-			FadeIn = AnimRead.F32( d, 0x40 ),
-			FadeOut = AnimRead.F32( d, 0x44 ),
 			BlendGrid = (d[0x54], d[0x55]),
-			BoneWeights = weights,
 			Anims = anims,
-			ReferencedGuids = refs,
 			Skeleton = skeleton,
 		};
 	}
@@ -263,8 +177,6 @@ public sealed class AnimDesc
 	public int FrameCount { get; private init; }
 	public bool IsDelta => (Flags & AnimSequence.FlagDelta) != 0;
 	public bool AllZeros => (Flags & AnimSequence.FlagAllZeros) != 0;
-	/// <summary>GUID of the <c>asqd</c> asset holding the in-pak track data, or 0.</summary>
-	public ulong DataGuid { get; private init; }
 	/// <summary>Frames per section (each section stores one more frame, the first of the next), or 0 when unsectioned.</summary>
 	public int SectionFrames { get; private init; }
 	/// <summary>
@@ -280,8 +192,6 @@ public sealed class AnimDesc
 	/// <summary>Number of regular sections (covering frames 0 to <c>FrameCount - EndFrames - 1</c>).</summary>
 	public int RegularSections => Math.Max( 0, Sections.Length - 1 );
 	public bool HasStreamedSections { get; private init; }
-	/// <summary>True when streamed sections could not be loaded; those frames then show frame 0.</summary>
-	public bool StreamMissing => HasStreamedSections && (_stream == null || _stream().Length == 0);
 
 	/// <summary>
 	/// The <c>asqd</c> asset holding the in-pak track data, or null. Its data is read the first time it is needed, so
@@ -290,8 +200,6 @@ public sealed class AnimDesc
 	public (RPak Pak, RPak.Asset Asset)? DataAsset { get; private init; }
 
 	private ModelAsset.Bone[] _skeleton;
-	internal byte[] InPakData => Data;
-	internal byte[] StreamData => _stream?.Invoke();
 	private byte[] _dataRead;
 	private bool _dataLoaded;
 	private readonly object _dataGate = new();
@@ -377,7 +285,6 @@ public sealed class AnimDesc
 			Fps = AnimRead.F32( d, ad ),
 			Flags = (uint)AnimRead.U16( d, ad + 0x04 ),
 			FrameCount = frames,
-			DataGuid = guid,
 			SectionFrames = sections.Length > 0 ? sectionFrames : 0,
 			EndFrames = sections.Length > 0 ? stall : 0,
 			Sections = sections,
@@ -437,13 +344,6 @@ public sealed class AnimDesc
 	/// <summary>First frame stored in the end block (frames from here on come from the in-pak block at offset 0).</summary>
 	public int EndStart => Sections.Length > 0 ? Math.Max( FrameCount - EndFrames, 0 ) : FrameCount;
 
-	/// <summary>Frames covered by regular section <paramref name="s"/>, inclusive (sections share their boundary frame).</summary>
-	public (int First, int Last) SectionRange( int s )
-	{
-		var first = s * SectionFrames;
-		return (first, Math.Min( first + SectionFrames, EndStart - 1 ));
-	}
-
 	/// <summary>
 	/// Where a frame's data is: block (in-pak data or the streamed data), section start offset in it, and the frame
 	/// within the section. Returns false when the data is not available (streamed data missing).
@@ -461,41 +361,6 @@ public sealed class AnimDesc
 		if ( streamed == null || streamed.Length == 0 ) { block = null; return false; }
 		block = streamed; start = ~v;
 		return true;
-	}
-
-	/// <summary>
-	/// Checks the structure of all the data this animation can reach (end block, in-pak and streamed sections).
-	/// Returns null when every track decodes to the right number of frames, else the first problem found.
-	/// </summary>
-	public string Validate()
-	{
-		if ( AllZeros || _skeleton.Length == 0 ) return null;
-		if ( Data == null && !HasStreamedSections ) return null; // no data at all: reference pose
-		if ( Sections.Length == 0 )
-			return Check( Data, 0, Math.Max( 1, FrameCount ), "data" );
-		if ( Data != null )
-		{
-			var e = Check( Data, 0, FrameCount - EndStart + 1, "end block" );
-			if ( e != null ) return e;
-		}
-		for ( var s = 0; s < Sections.Length; s++ )
-		{
-			var v = Sections[s];
-			byte[] block = v >= 0 ? Data : _stream?.Invoke();
-			if ( block == null || block.Length == 0 ) { if ( v >= 0 ) return $"section {s}: no in-pak data"; continue; }
-			var (first, last) = s < RegularSections ? SectionRange( s ) : (0, 0);
-			var e = Check( block, v >= 0 ? v : ~v, last - first + 1, s < RegularSections ? $"section {s}" : "pose section" );
-			if ( e != null ) return e;
-		}
-		return null;
-	}
-
-	private string Check( byte[] block, int start, int frames, string what )
-	{
-		if ( block == null ) return $"{what}: no data";
-		if ( start < 0 || start + AnimTrackDecoder.FlagBytes( _skeleton.Length ) > block.Length ) return $"{what}: offset 0x{start:X} is outside the data";
-		var e = AnimTrackDecoder.ValidateSection( block, start, frames, _skeleton.Length, out _ );
-		return e == null ? null : $"{what}: {e}";
 	}
 
 	/// <summary>
@@ -593,9 +458,6 @@ public sealed class AnimDesc
 				result[k * stride + v] = template[varying[v]];
 		return new AnimFrames( frames.Length, constant, varying, result );
 	}
-
-	/// <summary>Local bone transforms at a frame (clamped to the animation), in skeleton order.</summary>
-	public AnimBoneTransform[] GetFrame( int frame ) => GetFrame( frame, null );
 
 	/// <summary>
 	/// Local bone transforms at a frame, in skeleton order. Channels the animation does not store come from

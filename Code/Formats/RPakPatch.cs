@@ -49,17 +49,6 @@ public sealed class RPakPatch
 	readonly Literal[] _literals;
 	readonly long[] _literalOuts;
 
-	/// <summary>Number of edit commands, input bytes used, literal bytes, for diagnostics.</summary>
-	public int CommandCount { get; }
-	public long InputUsed { get; }
-	public long LiteralBytes { get; }
-	public long OutputBytes { get; }
-	/// <summary>The length of the input stream (the patch pak's own pages and the older paks after their headers).</summary>
-	public long InputLength => _inputStarts[^1];
-	/// <summary>How many input ranges and literal ranges the patched pages are made of.</summary>
-	public int RunCount => _runs.Length;
-	public int LiteralCount => _literals.Length;
-
 	/// <summary>
 	/// Runs the edit stream over the page layout of the patched pak.
 	/// </summary>
@@ -124,8 +113,7 @@ public sealed class RPakPatch
 
 		var runs = new List<Run>();
 		var literals = new List<Literal>();
-		long inPos = 0, written = 0, literalBytes = 0;
-		var commands = 0;
+		long inPos = 0;
 
 		void Map( long outPos, long inStart, long length )
 		{
@@ -145,7 +133,6 @@ public sealed class RPakPatch
 		{
 			if ( data + (long)length > edit.Length )
 				throw new InvalidDataException( $"{name}: patch literal data runs past the edit stream." );
-			literalBytes += length;
 			if ( literals.Count > 0 )
 			{
 				var last = literals[^1];
@@ -192,7 +179,6 @@ public sealed class RPakPatch
 				var index = (int)bits.Peek( 6 );
 				command = commandSymbols[index];
 				bits.Skip( commandLengths[index] );
-				commands++;
 				switch ( command )
 				{
 					case <= 3:
@@ -222,7 +208,6 @@ public sealed class RPakPatch
 				inPos += n;
 				outPos += n;
 				room -= n;
-				written += n;
 				pendingLiterals -= n;
 				continue;
 			}
@@ -255,7 +240,6 @@ public sealed class RPakPatch
 					outPos += n;
 					room -= n;
 					count -= n;
-					written += n;
 					break;
 				}
 				case 1: // skip input
@@ -274,7 +258,6 @@ public sealed class RPakPatch
 					outPos += n;
 					room -= n;
 					count -= n;
-					written += n;
 					break;
 				}
 			}
@@ -293,10 +276,6 @@ public sealed class RPakPatch
 		_literalOuts = new long[_literals.Length];
 		for ( var i = 0; i < _literals.Length; i++ )
 			_literalOuts[i] = _literals[i].Out;
-		CommandCount = commands;
-		InputUsed = inPos;
-		LiteralBytes = literalBytes;
-		OutputBytes = written;
 	}
 
 	/// <summary>

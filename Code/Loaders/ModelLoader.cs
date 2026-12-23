@@ -6,11 +6,16 @@ namespace ApexMount;
 
 /// <summary>
 /// A mounted "mdl_" asset (<c>models/&lt;name&gt;.vmdl</c>). The model itself is built and cached by
-/// <see cref="GameMount.GetModel(ulong)"/>, which maps use too, so both get the same instance.
+/// <see cref="GameMount.GetModel(ulong)"/>, which maps use too, so both get the same instance. Its pak is opened (and so
+/// indexed) first: the small ones are closed after registration, or never opened when their names came from the cache.
 /// </summary>
-internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : ResourceLoader<GameMount>
+internal sealed class ModelLoader( string pakName, ulong guid ) : ResourceLoader<GameMount>
 {
-	protected override object Load() => Host.GetModel( asset.Guid ) ?? throw new InvalidDataException( $"Model {asset.Guid:X16} in {pakName} could not be loaded." );
+	protected override object Load()
+	{
+		Host.GetPak( pakName );
+		return Host.GetModel( guid ) ?? throw new InvalidDataException( $"Model {guid:X16} in {pakName} could not be loaded." );
+	}
 
 	/// <summary>
 	/// Builds an s&amp;box model the way the Source mount builds a studio model (Resource/Model.cs, Model.Geometry.cs,
@@ -18,12 +23,6 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 	/// bones, triangle winding reversed, no axis conversion (Respawn models are Source's inches, Z up, as s&amp;box's).
 	/// </summary>
 	/// <param name="getMaterial">The material for a "matl" GUID (null or an error material when it can't be loaded).</param>
-	/// <summary>
-	/// Whether static props get Apex's collision shape (so a map's props are solid). Turn off to build render-only models,
-	/// which saves memory when nothing needs to collide with them.
-	/// </summary>
-	public static bool PropCollision { get; set; } = true;
-
 	internal static Model Create( IModelSource source, string name, Func<ulong, Material> getMaterial )
 	{
 		var builder = Model.Builder.WithName( name );
@@ -43,7 +42,7 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 		var materials = new MaterialSlots( source, name, getMaterial );
 
 		var meshes = source.Meshes.Where( m => m.Lod < lodCount && m.Positions is { Length: > 0 } && m.Indices is { Length: >= 3 } ).ToArray();
-		var viewBounds = source.Bounds ?? ComputeBounds( meshes.Where( m => m.Lod == 0 ) );
+		var viewBounds = ComputeBounds( meshes.Where( m => m.Lod == 0 ) );
 
 		foreach ( var data in meshes )
 		{
@@ -89,7 +88,7 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 
 		// Static props only (no skeleton beyond a root, no animations). s&box copies a collision mesh for every collider, so
 		// Apex's simple movement shape matters on a map with 250,000 props; the trace mesh above has the exact surface.
-		if ( PropCollision && source.Collision is { } collision && source.Bones.Count <= 1 && source.Animations is not { Count: > 0 } )
+		if ( source.Collision is { } collision && source.Bones.Count <= 1 && source.Animations is not { Count: > 0 } )
 			builder.AddCollisionMesh( ModelSource.Vec3( collision.Positions ).AsSpan(), collision.Indices.AsSpan() );
 
 		AddHitboxes( builder, source, boneNames );
@@ -215,30 +214,16 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 		}
 	}
 
-	/// <summary>
-	/// A stand-in for a model whose geometry couldn't be read: a box (the model's bounds when known) with the error material,
-	/// and its skeleton when that was read.
-	/// </summary>
-	internal static Model CreateFallback( string name, BBox? bounds, IReadOnlyList<ModelBone> bones = null )
+	/// <summary>A stand-in for a model that couldn't be read: a box with the error material.</summary>
+	internal static Model CreateFallback( string name )
 	{
-		var box = bounds ?? new BBox( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 32 ) );
+		var box = new BBox( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 32 ) );
 		var (vertices, indices) = CreateBox( box );
 		var mesh = new Mesh( MaterialLoader.ErrorMaterial );
 		mesh.CreateVertexBuffer<SkinnedVertex>( vertices.Length, vertices.AsSpan() );
 		mesh.CreateIndexBuffer( indices.Length, indices.AsSpan() );
 		mesh.Bounds = box;
-
-		var builder = Model.Builder.WithName( name ).AddMesh( mesh );
-		if ( bones is { Count: > 0 } )
-		{
-			var names = GetBoneNames( bones );
-			var transforms = GetBoneTransforms( bones );
-			builder.AddBones( names.Select( ( n, i ) => new ModelBuilder.Bone( n, bones[i].Parent < 0 ? null : names[bones[i].Parent],
-				transforms[i].Position, transforms[i].Rotation ) ).ToArray() );
-		}
-		else
-			builder.AddBone( "root", Vector3.Zero, Rotation.Identity, null );
-		return builder.WithViewBounds( box ).Create();
+		return Model.Builder.WithName( name ).AddMesh( mesh ).AddBone( "root", Vector3.Zero, Rotation.Identity, null ).WithViewBounds( box ).Create();
 	}
 
 	/// <summary>
@@ -567,16 +552,5 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 
 		[VertexLayout.Color]
 		public Color32 color = color;
-
-		public static readonly VertexAttribute[] Layout =
-		[
-			new( VertexAttributeType.Position, VertexAttributeFormat.Float32, 3 ),
-			new( VertexAttributeType.Normal, VertexAttributeFormat.Float32, 3 ),
-			new( VertexAttributeType.Tangent, VertexAttributeFormat.Float32, 4 ),
-			new( VertexAttributeType.TexCoord, VertexAttributeFormat.Float32, 2 ),
-			new( VertexAttributeType.BlendIndices, VertexAttributeFormat.UInt8, 4 ),
-			new( VertexAttributeType.BlendWeights, VertexAttributeFormat.UInt8, 4 ),
-			new( VertexAttributeType.Color, VertexAttributeFormat.UInt8, 4 )
-		];
 	}
 }

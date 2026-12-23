@@ -325,69 +325,6 @@ internal static class AnimTrackDecoder
 		return new System.Numerics.Vector3( x, y, z );
 	}
 
-	/// <summary>
-	/// Checks the structure of one section: every track covers exactly <paramref name="frames"/> frames and ends before
-	/// the next track, and the bone records chain. Returns null when consistent, else a description of the problem.
-	/// <paramref name="end"/> returns the offset just past the last record.
-	/// </summary>
-	public static string ValidateSection( byte[] d, int start, int frames, int boneCount, out int end )
-	{
-		var off = start + FlagBytes( boneCount );
-		end = off;
-		for ( var b = 0; b < boneCount; b++ )
-		{
-			var f = BoneFlags( d, start, b );
-			if ( f == 0 ) continue;
-			if ( (f & ~7) != 0 ) return $"bone {b}: unknown flags 0x{f:X}";
-			if ( off + 2 > d.Length ) return $"bone {b}: record outside the data";
-			var hdr = AnimRead.U16( d, off );
-			int size = hdr & 0x1FFF, anim = hdr >> 13;
-			if ( (anim & ~f & 7) != 0 && ((anim >> 2 & 1) > (f & 1) || (anim >> 1 & 1) > (f >> 1 & 1) || (anim & 1) > (f >> 2 & 1)) )
-				return $"bone {b}: animated channels 0x{anim:X} not in flags 0x{f:X}";
-			var recEnd = off + size;
-			if ( recEnd > d.Length ) return $"bone {b}: record outside the data";
-			var p = off + 2;
-			var descs = new System.Collections.Generic.List<int>();
-			if ( (f & 1) != 0 ) { if ( (anim & 4) != 0 ) { descs.Add( p + 4 ); p += 8; } else p += 6; }
-			if ( (f & 2) != 0 ) { if ( (anim & 2) != 0 ) { descs.Add( p ); p += 4; } else p += 8; }
-			if ( (f & 4) != 0 ) { if ( (anim & 1) != 0 ) { descs.Add( p ); p += 4; } else p += 6; }
-			if ( p > recEnd ) return $"bone {b}: fixed part overruns the record";
-			// Track starts, in order, then each must end before the next one.
-			var starts = new System.Collections.Generic.List<int>();
-			foreach ( var desc in descs )
-			{
-				var v = AnimRead.U16( d, desc );
-				var data = desc + (v & 0x1FFF);
-				var mask = v >> 13;
-				if ( mask == 0 ) return $"bone {b}: empty component mask";
-				if ( (mask & 4) != 0 ) starts.Add( data );
-				if ( (mask & 2) != 0 ) starts.Add( data + 2 * d[desc + 2] );
-				if ( (mask & 1) != 0 ) starts.Add( data + 2 * d[desc + 3] );
-			}
-			starts.Sort();
-			for ( var i = 0; i < starts.Count; i++ )
-			{
-				var limit = i + 1 < starts.Count ? starts[i + 1] : recEnd;
-				var at = starts[i];
-				var total = 0;
-				while ( total < frames )
-				{
-					if ( at + 2 > limit ) return $"bone {b}: track {i} ends after {total} of {frames} frames";
-					var bs = BlockSize( d[at], d[at + 1] );
-					if ( bs < 0 ) return $"bone {b}: track {i} has unknown block type {d[at]}";
-					if ( d[at + 1] == 0 ) return $"bone {b}: track {i} has an empty block";
-					total += d[at + 1];
-					at += bs;
-				}
-				if ( total != frames ) return $"bone {b}: track {i} covers {total} frames, expected {frames}";
-				if ( at > limit || limit - at > 1 ) return $"bone {b}: track {i} ends at 0x{at:X}, next starts at 0x{limit:X}";
-			}
-			off = recEnd;
-		}
-		end = off;
-		return null;
-	}
-
 	/// <summary>Bytes taken by a track block; -1 for an unknown type.</summary>
 	public static int BlockSize( int type, int count )
 	{

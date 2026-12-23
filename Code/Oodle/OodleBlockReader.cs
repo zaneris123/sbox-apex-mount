@@ -11,6 +11,9 @@ namespace ApexMount.Oodle;
 /// </summary>
 public sealed class OodleBlockReader
 {
+	/// <summary>The size of the blocks Apex compresses its paks in.</summary>
+	public const int DefaultBlockSize = 0x1000000;
+
 	private readonly ReadBytes _read;
 	private readonly long _dstLength;
 	private readonly int _blockSize;
@@ -36,7 +39,7 @@ public sealed class OodleBlockReader
 	private static readonly Stack<byte[]> Spare = new();
 	private static long _cachedBytes;
 	/// <summary>The shared budget for decompressed blocks, in bytes (24 blocks of 16 MiB).</summary>
-	public static long CacheBudget { get; set; } = 24L * 0x1000000;
+	public static long CacheBudget { get; set; } = 24L * DefaultBlockSize;
 	/// <summary>Bytes of decompressed blocks currently cached, over all paks.</summary>
 	public static long CachedBytes { get { lock ( SharedCache ) return _cachedBytes; } }
 
@@ -72,12 +75,8 @@ public sealed class OodleBlockReader
 		}
 	}
 
-	public long Length => _dstLength;
-	public int BlockSize => _blockSize;
-	public int BlockCount => _blockSrc.Length;
-
 	/// <param name="read">Reads the compressed file at an absolute position.</param>
-	public OodleBlockReader( ReadBytes read, long srcOffset, long srcLength, long dstLength, int blockSize = 0x1000000 )
+	public OodleBlockReader( ReadBytes read, long srcOffset, long srcLength, long dstLength, int blockSize = DefaultBlockSize )
 	{
 		_read = read;
 		_dstLength = dstLength;
@@ -200,7 +199,7 @@ public sealed class OodleBlockReader
 	/// <summary>Keeps a block's buffer for the next one if nothing uses it any more. Only whole blocks: they're all one size.</summary>
 	private static void Recycle( Block block )
 	{
-		if ( block.Users == 0 && !block.Cached && block.Data.Value.Length == 0x1000000 )
+		if ( block.Users == 0 && !block.Cached && block.Data.Value.Length == DefaultBlockSize )
 			Spare.Push( block.Data.Value );
 	}
 
@@ -210,7 +209,7 @@ public sealed class OodleBlockReader
 		var srcEnd = index + 1 < _blockSrc.Length ? _blockSrc[index + 1] : _srcEnd;
 		var dstLength = (int)Math.Min( _blockSize, _dstLength - (long)index * _blockSize );
 		byte[] data = null;
-		if ( dstLength == 0x1000000 )
+		if ( dstLength == DefaultBlockSize )
 			lock ( SharedCache )
 				Spare.TryPop( out data );
 		data ??= new byte[dstLength];

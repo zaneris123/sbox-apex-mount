@@ -122,7 +122,7 @@ internal static class MaterialSource
 		// What the shader set does with the uber constants, from the shaders' code (Apex's shader sets have no names).
 		var use = m.ReadShaderUse( Lookup );
 		// Apex stores gloss, not roughness.
-		return new Adapter( m.Name, m.TextureGuids, m.AlbedoGuid, m.NormalGuid, m.RoughnessOrGlossGuid, true, m.SpecularGuid, m.AmbientOcclusionGuid,
+		return new Adapter( m.Name, m.TextureGuids, m.AlbedoGuid, m.NormalGuid, m.GlossGuid, true, m.SpecularGuid, m.AmbientOcclusionGuid,
 			m.AlphaTestReference, m.OpacityGuid, m.GetTexture( TextureRole.AnisoSpecDir ) != 0, blends && state?.IsAdditive != true,
 			state?.IsTwoSided ?? m.IsTwoSided, m.Opacity )
 		{
