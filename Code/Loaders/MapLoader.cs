@@ -623,7 +623,7 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 			};
 			if ( float.TryParse( entity.GetValueOrDefault( "modelscale" ), NumberStyles.Float, CultureInfo.InvariantCulture, out var scale ) && scale > 0 )
 				go.WorldScale = scale;
-			go.AddComponent<ModelRenderer>().Model = model;
+			AddEntityRenderer( go, model, entity );
 			go.AddComponent<ModelCollider>().Model = model;
 			// The entity's classname, links and keyvalues as data (no behaviour), and tags such as "door".
 			MapEntity.Attach( go, entity );
@@ -668,6 +668,27 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 			}
 			break;
 		}
+	}
+
+	/// <summary>
+	/// Draws an entity's model. One with animations stands in the first frame of the animation the map gives it, or else of
+	/// its first one, which is what an entity shows before the game's scripts touch it. Its bind pose is only how it was
+	/// modelled: a sliding door's lies flat on the floor. It's held there; a game plays the model's animations on it itself.
+	/// </summary>
+	static void AddEntityRenderer( GameObject go, Model model, IReadOnlyDictionary<string, string> entity )
+	{
+		if ( model.AnimationCount == 0 )
+		{
+			go.AddComponent<ModelRenderer>().Model = model;
+			return;
+		}
+		var wanted = entity.GetValueOrDefault( "DefaultAnim" );
+		var names = Enumerable.Range( 0, model.AnimationCount ).Select( model.GetAnimationName ).ToArray();
+		var renderer = go.AddComponent<SkinnedModelRenderer>();
+		renderer.Model = model;
+		renderer.UseAnimGraph = false;
+		renderer.PlaybackRate = 0;
+		renderer.Sequence.Name = names.FirstOrDefault( n => n.Equals( wanted, StringComparison.OrdinalIgnoreCase ) ) ?? names[0];
 	}
 
 	static Vector3 ParseVector( string text )
