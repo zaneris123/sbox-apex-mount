@@ -34,7 +34,7 @@ namespace ApexMount.Formats;
 /// stored size equal to its 4 KiB aligned decompressed size.
 /// </para>
 /// </summary>
-public sealed partial class StarPak : IDisposable
+public sealed class StarPak : IDisposable
 {
 	public const uint Magic = 0x6B505253; // "SRPk"
 	public const int PageSize = 0x1000;

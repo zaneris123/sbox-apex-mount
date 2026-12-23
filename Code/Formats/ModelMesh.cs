@@ -215,40 +215,9 @@ public sealed class ModelMesh
 			if ( (flags & FlagBoneIndices) != 0 )
 			{
 				var packed = BinaryPrimitives.ReadUInt32LittleEndian( d[p..] );
-				int bone0 = (int)(packed & 0xFF), bone1 = (int)((packed >> 10) & 0x3FF), count = (int)(packed >> 24) + 1;
 				p += 4;
-				var k = 0;
-				if ( count == 1 || (flags & FlagWeightsPacked) == 0 )
-				{
-					b[k] = bone0; w[k++] = 1;
-				}
-				else if ( count >= 3 && extra.Length == 0 )
-				{
-					// No extra weight table: classic 3 bone layout, bones in bytes 0-2, weights weight0, weight1, rest.
-					var w0 = weight0 / 32767f;
-					var w1 = extraIndex / 32767f;
-					b[k] = (int)(packed & 0xFF); w[k++] = w0;
-					b[k] = (int)((packed >> 8) & 0xFF); w[k++] = w1;
-					b[k] = (int)((packed >> 16) & 0xFF); w[k++] = Math.Max( 0, 1 - w0 - w1 );
-				}
-				else
-				{
-					// bone0 gets weight0, entries count-2 of the extra table (from the vertex's cursor) add more bones, and
-					// bone1 gets whatever weight is left.
-					var w0 = weight0 / 32767f;
-					var rest = 1 - w0;
-					b[k] = bone0; w[k++] = w0;
-					for ( var j = 0; j < count - 2 && k < 7; j++ )
-					{
-						var e = (extraIndex + j) * 4;
-						if ( e + 4 > extra.Length ) break;
-						w[k] = BinaryPrimitives.ReadUInt16LittleEndian( extra[e..] ) / 32767f;
-						rest -= w[k];
-						b[k++] = BinaryPrimitives.ReadUInt16LittleEndian( extra[(e + 2)..] );
-					}
-					b[k] = bone1; w[k++] = Math.Max( 0, rest );
-				}
-				StoreWeights( b[..k], w[..k], bones.AsSpan( v * 4, 4 ), weights.AsSpan( v * 4, 4 ) );
+				var count = ReadWeights( packed, weight0, extraIndex, (flags & FlagWeightsPacked) != 0, extra, b, w );
+				StoreWeights( b[..count], w[..count], bones.AsSpan( v * 4, 4 ), weights.AsSpan( v * 4, 4 ) );
 			}
 			else if ( skinned )
 			{
@@ -277,6 +246,45 @@ public sealed class ModelMesh
 			Positions = positions, Normals = normals, Tangents = tangents, Colors = colors, Uv0 = uv0, Uv1 = uv1,
 			BoneIndices = bones, BoneWeights = weights, Indices = indices,
 		};
+	}
+
+	/// <summary>Unpacks a vertex's bones and their weights (up to 8). Returns how many there are.</summary>
+	/// <param name="packed">Bone 0 in the low byte, bone 1 in bits 10-19, and the bone count less one in the top byte.</param>
+	/// <param name="extraIndex">Where the vertex's entries in the extra weight table start.</param>
+	/// <param name="hasWeights">Whether the vertex stores weights; without them it's all bone 0.</param>
+	private static int ReadWeights( uint packed, int weight0, int extraIndex, bool hasWeights, ReadOnlySpan<byte> extra, Span<int> bones, Span<float> weights )
+	{
+		int bone0 = (int)(packed & 0xFF), bone1 = (int)((packed >> 10) & 0x3FF), count = (int)(packed >> 24) + 1;
+		if ( count == 1 || !hasWeights )
+		{
+			bones[0] = bone0; weights[0] = 1;
+			return 1;
+		}
+		var w0 = weight0 / 32767f;
+		if ( count >= 3 && extra.Length == 0 )
+		{
+			// No extra weight table: classic 3 bone layout, bones in bytes 0-2, weights weight0, weight1, rest.
+			var w1 = extraIndex / 32767f;
+			bones[0] = bone0; weights[0] = w0;
+			bones[1] = (int)((packed >> 8) & 0xFF); weights[1] = w1;
+			bones[2] = (int)((packed >> 16) & 0xFF); weights[2] = Math.Max( 0, 1 - w0 - w1 );
+			return 3;
+		}
+		// bone0 gets weight0, entries count-2 of the extra table (from the vertex's cursor) add more bones, and
+		// bone1 gets whatever weight is left.
+		var k = 0;
+		var rest = 1 - w0;
+		bones[k] = bone0; weights[k++] = w0;
+		for ( var j = 0; j < count - 2 && k < 7; j++ )
+		{
+			var e = (extraIndex + j) * 4;
+			if ( e + 4 > extra.Length ) break;
+			weights[k] = BinaryPrimitives.ReadUInt16LittleEndian( extra[e..] ) / 32767f;
+			rest -= weights[k];
+			bones[k++] = BinaryPrimitives.ReadUInt16LittleEndian( extra[(e + 2)..] );
+		}
+		bones[k] = bone1; weights[k++] = Math.Max( 0, rest );
+		return k;
 	}
 
 	private static int ReadUv( ReadOnlySpan<byte> s, int format, Span<float> uv )

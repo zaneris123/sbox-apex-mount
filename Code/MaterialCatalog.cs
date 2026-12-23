@@ -73,7 +73,7 @@ public static class MaterialCatalog
 				else
 					texHeaders[i - mats.Length] = pak.Read( texs[i - mats.Length].Header, 0x20 );
 			}
-			catch ( Exception e ) when ( e is InvalidDataException or IOException or NotSupportedException ) { }
+			catch ( Exception e ) when ( e.IsUnreadable() ) { }
 		} );
 
 		static RPak.PagePtr Ptr( byte[] h, int o ) => h is null ? new RPak.PagePtr( -1, -1 )
@@ -88,7 +88,7 @@ public static class MaterialCatalog
 					var name = pak.ReadString( Ptr( matHeaders[i], 0x18 ), 512 );
 					names[i] = string.IsNullOrWhiteSpace( name ) ? null : name.Trim().Replace( '\\', '/' );
 				}
-				catch ( Exception e ) when ( e is InvalidDataException or IOException or NotSupportedException ) { }
+				catch ( Exception e ) when ( e.IsUnreadable() ) { }
 			} );
 
 		// Texture GUID arrays: count = (ptr 0x68 - ptr 0x60) / 8, as MaterialAsset reads it.
@@ -110,7 +110,7 @@ public static class MaterialCatalog
 						guids[k] = BinaryPrimitives.ReadUInt64LittleEndian( bytes.AsSpan( k * 8 ) );
 					slots[i] = guids;
 				}
-				catch ( Exception e ) when ( e is InvalidDataException or IOException or NotSupportedException ) { }
+				catch ( Exception e ) when ( e.IsUnreadable() ) { }
 			} );
 
 		var materials = new List<MaterialEntry>( mats.Length );

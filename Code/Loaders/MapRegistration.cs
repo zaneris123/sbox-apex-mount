@@ -33,20 +33,18 @@ public static class MapRegistration
 	}
 
 	/// <summary>
-	/// Adds a scene for every map pak in <see cref="GameMount.BasePaks"/>, which must already be filled. Returns how many.
+	/// Adds a scene for every map pak in <see cref="GameMount.BasePaks"/>, which must already be filled.
 	/// </summary>
-	public static int Register( GameMount mount, MountContext context )
+	public static void Register( GameMount mount, MountContext context )
 	{
-		var registered = 0;
 		var maps = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase ); // map name -> pak
 		foreach ( var pakName in mount.BasePaks )
 		{
 			if ( MapName( pakName ) is not { } mapName || !maps.TryAdd( mapName, pakName ) )
 				continue;
 			context.Add( ResourceType.Scene, MapPath( mapName ), new MapLoader( pakName ) );
-			registered++;
 		}
-		if ( registered == 0 )
+		if ( maps.Count == 0 )
 			context.AddError( "No Apex Legends maps (mp_*.rpak) were found." );
 
 		// Apex replaces a map with its next version (mp_rr_desertlands_mu5 -> _mu6) and deletes the old one. So that
@@ -65,7 +63,6 @@ public static class MapRegistration
 					context.Add( ResourceType.Scene, MapPath( older ), new MapLoader( pakName, older, redirect: true ) );
 			}
 		}
-		return registered;
 	}
 
 	/// <summary>A map name with a version ("mp_rr_olympus_mu3_uh_winter"): its version-free name ("mp_rr_olympus_uh_winter").</summary>

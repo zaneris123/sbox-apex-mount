@@ -80,37 +80,12 @@ internal static class MapSource
 	/// </summary>
 	public static IMapSource Open( GameMount mount, RPak pak, RPak.Asset asset )
 	{
-		static void ParallelFor( int from, int to, Action<int> body ) => Sandbox.Utility.Parallel.For( from, to, body );
-
-		// The entities and the world's lumps are independent reads (Oodle and starpak streams): do them all at once.
 		MapAsset map;
 		using ( LoadStats.Measure( "map open" ) )
 			map = MapAsset.FromMapPak( pak, n => OpenPak( mount, n ), mount.GetStarPak );
-		MapEntities entities = null;
-		using ( LoadStats.Measure( "map entities + lumps (wall)" ) )
-		{
-			var lumps = MapAsset.MeshLumps;
-			ParallelFor( 0, lumps.Length + 1, i =>
-			{
-				if ( i == lumps.Length )
-				{
-					using ( LoadStats.Measure( "map entities" ) )
-						entities = MapEntities.FromWrapFiles( map.Name, map.Files, mount.GetStarPak );
-				}
-				else
-				{
-					using ( LoadStats.Measure( "map lump read" ) )
-						map.TryGetLump( lumps[i], out _ );
-				}
-			} );
-		}
-
-		var props = new List<MapStaticProp>( entities.StaticProps.Count );
-		foreach ( var p in entities.StaticProps )
-		{
-			props.Add( new MapStaticProp( p.ModelName, p.ModelGuid, p.Origin,
-				new Angles( p.Angles.x, p.Angles.y, p.Angles.z ), p.Scale, p.Skin, p.Solid != 0 ) );
-		}
+		var entities = ReadEntitiesAndLumps( mount, map );
+		var props = entities.StaticProps.Select( p => new MapStaticProp( p.ModelName, p.ModelGuid, p.Origin,
+			new Angles( p.Angles.x, p.Angles.y, p.Angles.z ), p.Scale, p.Skin, p.Solid != 0 ) ).ToList();
 
 		// World geometry: the BSP's model 0, from the same wrapped lumps, one mesh per worker.
 		IReadOnlyList<MapAsset.WorldMesh> meshes;
@@ -119,59 +94,71 @@ internal static class MapSource
 		using ( LoadStats.Measure( "map material names" ) )
 			map.ResolveMaterials( ParallelFor, pak );
 
-		// Which materials are unlit effects, once per material (each reads its matl header).
-		var materialGuids = new HashSet<ulong>();
-		foreach ( var m in meshes )
-		{
-			if ( m.Positions is not null && m.Indices is { Length: > 0 } && !m.IsTool && m.MaterialGuid != 0 )
-				materialGuids.Add( m.MaterialGuid );
-		}
-		var guidList = materialGuids.ToArray();
-		var effects = new bool[guidList.Length];
-		using ( LoadStats.Measure( "map effect materials (wall)" ) )
-			ParallelFor( 0, guidList.Length, i => effects[i] = mount.IsEffectMaterial( guidList[i] ) );
-		var effectMaterials = new HashSet<ulong>();
-		for ( var i = 0; i < guidList.Length; i++ )
-		{
-			if ( effects[i] )
-				effectMaterials.Add( guidList[i] );
-		}
-
-		var converted = new MapWorldMesh[meshes.Count];
+		var effectMaterials = FindEffectMaterials( mount, meshes );
+		var world = new MapWorldMesh[meshes.Count];
 		// The material sorts and lightmap headers each mesh's lightmap page comes from, read once before the workers share them.
 		_ = map.MaterialSorts;
 		_ = map.LightmapHeaders;
 		using ( LoadStats.Measure( "map world convert (wall)" ) )
-		{
-			ParallelFor( 0, meshes.Count, i =>
-			{
-				var m = meshes[i];
-				if ( m.Positions is null || m.Indices is null || m.Indices.Length == 0 )
-					return;
-				// Tool surfaces (sky, nodraw, triggers, clips) aren't drawn; clips still collide.
-				// Unlit effects (light shafts, holograms) aren't drawn or solid.
-				var effect = !m.IsTool && effectMaterials.Contains( m.MaterialGuid );
-				// Mesh flag 0x10: a layer drawn over other world geometry (decals, glass, and "_bm_transparent" blend layers).
-				// It sits exactly on the surface beneath it, which already collides, so it isn't solid itself.
-				var overlay = !m.IsTool && !effect && (m.Flags & MapAsset.MeshFlagOverlay) != 0;
-				var solid = !effect && !overlay && (!m.IsTool || m.MaterialPath.Contains( "clip", StringComparison.Ordinal ));
-				converted[i] = new MapWorldMesh(
-					ToVectors( m.Positions ), m.Normals is null ? null : ToVectors( m.Normals ),
-					m.Uv0 is null ? null : ToVectors( m.Uv0 ), m.Indices, m.MaterialGuid, m.MaterialPath ?? m.MaterialName,
-					solid, !m.IsTool && !effect,
-					m.LightmapUv is null ? null : ToVectors( m.LightmapUv ), map.LightmapPageOf( m ), m.Colors );
-			} );
-		}
-		var world = new List<MapWorldMesh>( meshes.Count );
-		foreach ( var w in converted )
-		{
-			if ( w is not null )
-				world.Add( w );
-		}
+			ParallelFor( 0, meshes.Count, i => world[i] = ConvertMesh( map, meshes[i], effectMaterials ) );
 
 		// The lighting is still to be read; the geometry has been copied out.
 		map.ReleaseGeometry();
-		return new Adapter( world, entities.Entities, props, map );
+		return new Adapter( world.Where( w => w is not null ).ToList(), entities.Entities, props, map );
+	}
+
+	static void ParallelFor( int from, int to, Action<int> body ) => Sandbox.Utility.Parallel.For( from, to, body );
+
+	/// <summary>The map's entities, and the lumps its world needs read into the map: independent reads, done all at once.</summary>
+	static MapEntities ReadEntitiesAndLumps( GameMount mount, MapAsset map )
+	{
+		using var _ = LoadStats.Measure( "map entities + lumps (wall)" );
+		MapEntities entities = null;
+		var lumps = MapAsset.MeshLumps;
+		ParallelFor( 0, lumps.Length + 1, i =>
+		{
+			if ( i == lumps.Length )
+			{
+				using ( LoadStats.Measure( "map entities" ) )
+					entities = MapEntities.FromWrapFiles( map.Name, map.Files, mount.GetStarPak );
+			}
+			else
+			{
+				using ( LoadStats.Measure( "map lump read" ) )
+					map.TryGetLump( lumps[i], out var _ );
+			}
+		} );
+		return entities;
+	}
+
+	/// <summary>The world's materials that are unlit effects, each looked up once (its matl header is read).</summary>
+	static HashSet<ulong> FindEffectMaterials( GameMount mount, IReadOnlyList<MapAsset.WorldMesh> meshes )
+	{
+		using var _ = LoadStats.Measure( "map effect materials (wall)" );
+		var guids = meshes.Where( m => m.Positions is not null && m.Indices is { Length: > 0 } && !m.IsTool && m.MaterialGuid != 0 )
+			.Select( m => m.MaterialGuid ).Distinct().ToArray();
+		var effects = new bool[guids.Length];
+		ParallelFor( 0, guids.Length, i => effects[i] = mount.IsEffectMaterial( guids[i] ) );
+		return guids.Where( ( _, i ) => effects[i] ).ToHashSet();
+	}
+
+	/// <summary>A world mesh with what's drawn and solid of it decided; null when it's empty.</summary>
+	static MapWorldMesh ConvertMesh( MapAsset map, MapAsset.WorldMesh m, HashSet<ulong> effectMaterials )
+	{
+		if ( m.Positions is null || m.Indices is null || m.Indices.Length == 0 )
+			return null;
+		// Tool surfaces (sky, nodraw, triggers, clips) aren't drawn; clips still collide.
+		// Unlit effects (light shafts, holograms) aren't drawn or solid.
+		var effect = !m.IsTool && effectMaterials.Contains( m.MaterialGuid );
+		// Mesh flag 0x10: a layer drawn over other world geometry (decals, glass, and "_bm_transparent" blend layers).
+		// It sits exactly on the surface beneath it, which already collides, so it isn't solid itself.
+		var overlay = !m.IsTool && !effect && (m.Flags & MapAsset.MeshFlagOverlay) != 0;
+		var solid = !effect && !overlay && (!m.IsTool || m.MaterialPath.Contains( "clip", StringComparison.Ordinal ));
+		return new MapWorldMesh(
+			ToVectors( m.Positions ), m.Normals is null ? null : ToVectors( m.Normals ),
+			m.Uv0 is null ? null : ToVectors( m.Uv0 ), m.Indices, m.MaterialGuid, m.MaterialPath ?? m.MaterialName,
+			solid, !m.IsTool && !effect,
+			m.LightmapUv is null ? null : ToVectors( m.LightmapUv ), map.LightmapPageOf( m ), m.Colors );
 	}
 
 	static Vector3[] ToVectors( System.Numerics.Vector3[] source )
@@ -199,7 +186,7 @@ internal static class MapSource
 		{
 			return mount.GetPak( name );
 		}
-		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
+		catch ( Exception e ) when ( e.IsUnreadable() )
 		{
 			Log.Warning( $"{name} could not be opened: {e.Message}" );
 			return null;

@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using ApexMount.Formats;
 
 namespace ApexMount;
 
@@ -52,17 +51,8 @@ public static class MaterialRegistration
 		}
 		var cacheMs = total.ElapsedMilliseconds;
 
-		// Paks not in the cache: the big common paks read by block in parallel, the many small ones a pak per worker.
 		var readTimer = Stopwatch.StartNew();
-		var big = read.Where( i => paks[i].StartsWith( "common", StringComparison.OrdinalIgnoreCase ) ).ToArray();
-		var small = read.Where( i => !big.Contains( i ) ).ToArray();
-		foreach ( var i in big )
-			found[i] = ReadPak( mount, paks[i], parallel: true, out errors[i] );
-		Sandbox.Utility.Parallel.For( 0, small.Length, j =>
-		{
-			var i = small[j];
-			found[i] = ReadPak( mount, paks[i], parallel: false, out errors[i] );
-		} );
+		PakScan.Read( paks, read, found, errors, ( pak, parallel ) => ReadPak( mount, pak, parallel ) );
 		var readMs = readTimer.ElapsedMilliseconds;
 
 		for ( var i = 0; i < paks.Length; i++ )
@@ -108,24 +98,15 @@ public static class MaterialRegistration
 			+ $"{read.Count} read ({readMs} ms), paths and registration {pathMs} ms";
 	}
 
-	/// <summary>A pak's catalog entries, or null (and an error) when it can't be read. Paks opened only for this are closed after.</summary>
-	static MaterialCatalog.PakEntries ReadPak( GameMount mount, string pakName, bool parallel, out string error )
+	/// <summary>A pak's catalog entries. Paks opened only for this are closed after.</summary>
+	static MaterialCatalog.PakEntries ReadPak( GameMount mount, string pakName, bool parallel )
 	{
-		error = null;
-		try
-		{
-			var pak = mount.GetPak( pakName );
-			var entries = MaterialCatalog.Read( pak, parallel ? ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) : null );
-			// Its handle isn't kept (there are ~1,700 such paks); its assets stay indexed by GUID, and a loader reopens it.
-			if ( !GameMount.IsIndexedOnPurpose( pakName ) )
-				mount.ReleasePak( pakName );
-			return entries;
-		}
-		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
-		{
-			error = e.Message;
-			return null;
-		}
+		var pak = mount.GetPak( pakName );
+		var entries = MaterialCatalog.Read( pak, parallel ? ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) : null );
+		// Its handle isn't kept (there are ~1,700 such paks); its assets stay indexed by GUID, and a loader reopens it.
+		if ( !GameMount.IsIndexedOnPurpose( pakName ) )
+			mount.ReleasePak( pakName );
+		return entries;
 	}
 
 	static Dictionary<string, (long Size, MaterialCatalog.PakEntries Entries)> LoadCache()

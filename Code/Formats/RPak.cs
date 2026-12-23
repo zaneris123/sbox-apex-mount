@@ -26,7 +26,7 @@ namespace ApexMount.Formats;
 /// Oodle compressed paks are read through an <see cref="OodleBlockReader"/>, so only the parts that are used get
 /// decompressed.
 /// </summary>
-public sealed partial class RPak
+public sealed class RPak
 {
 	public const int HeaderSize = 0x80;
 	private const int AssetEntrySize = 0x50;

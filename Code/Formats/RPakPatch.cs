@@ -72,45 +72,6 @@ public sealed class RPakPatch
 		if ( firstPage < 0 || firstPage > pages )
 			throw new InvalidDataException( $"{name}: patch page count {firstPage} of {pages}." );
 
-		// Asset headers per header page, by offset.
-		var pageHeaders = new List<(int Offset, int Size)>[pages];
-		foreach ( var (ptr, size) in headers )
-		{
-			if ( !ptr.IsValid || ptr.Index >= pages || !pageIsHeader[ptr.Index] )
-				continue;
-			if ( ptr.Offset + (long)size > pageSizes[ptr.Index] )
-				throw new InvalidDataException( $"{name}: asset header {ptr} + {size} is past its page." );
-			(pageHeaders[ptr.Index] ??= []).Add( (ptr.Offset, size) );
-		}
-		foreach ( var list in pageHeaders )
-			list?.Sort( ( a, b ) => a.Offset.CompareTo( b.Offset ) );
-
-		// The destinations, in load order: whole pages, or for header pages each asset header with the gap before it.
-		IEnumerable<(long Out, long Size, long Skip)> Destinations()
-		{
-			for ( var k = 0; k < pages; k++ )
-			{
-				var p = (firstPage + k) % pages;
-				if ( !pageIsHeader[p] )
-				{
-					if ( pageSizes[p] > 0 )
-						yield return (pageStarts[p], pageSizes[p], 0);
-					continue;
-				}
-				var list = pageHeaders[p];
-				if ( list is null )
-					continue;
-				for ( var i = 0; i < list.Count; i++ )
-				{
-					var skip = i == 0 ? 0 : list[i].Offset - (list[i - 1].Offset + list[i - 1].Size);
-					if ( skip < 0 )
-						throw new InvalidDataException( $"{name}: asset headers overlap in page {p}." );
-					if ( list[i].Size > 0 )
-						yield return (pageStarts[p] + list[i].Offset, list[i].Size, skip);
-				}
-			}
-		}
-
 		var runs = new List<Run>();
 		var literals = new List<Literal>();
 		long inPos = 0;
@@ -160,7 +121,7 @@ public sealed class RPakPatch
 		long count = inputs.Length > 0 ? inputs[0].Length : 0;
 		var pendingLiterals = 0;
 
-		using var destinations = Destinations().GetEnumerator();
+		using var destinations = Destinations( name, pageStarts, pageSizes, pageIsHeader, headers, firstPage ).GetEnumerator();
 		long outPos = 0, room = 0, skip = 0;
 		while ( true )
 		{
@@ -270,12 +231,57 @@ public sealed class RPakPatch
 		literals.Sort( ( a, b ) => a.Out.CompareTo( b.Out ) );
 		_runs = runs.ToArray();
 		_literals = literals.ToArray();
-		_runOuts = new long[_runs.Length];
-		for ( var i = 0; i < _runs.Length; i++ )
-			_runOuts[i] = _runs[i].Out;
-		_literalOuts = new long[_literals.Length];
-		for ( var i = 0; i < _literals.Length; i++ )
-			_literalOuts[i] = _literals[i].Out;
+		_runOuts = Array.ConvertAll( _runs, r => r.Out );
+		_literalOuts = Array.ConvertAll( _literals, l => l.Out );
+	}
+
+	/// <summary>
+	/// Where the edit stream's output goes, in load order: whole pages, or for header pages each asset header with the gap
+	/// before it (Skip).
+	/// </summary>
+	static IEnumerable<(long Out, long Size, long Skip)> Destinations( string name, long[] pageStarts, int[] pageSizes, bool[] pageIsHeader,
+		(RPak.PagePtr Ptr, int Size)[] headers, int firstPage )
+	{
+		var pages = pageSizes.Length;
+		var pageHeaders = HeadersByPage( name, pageSizes, pageIsHeader, headers );
+		for ( var k = 0; k < pages; k++ )
+		{
+			var p = (firstPage + k) % pages;
+			if ( !pageIsHeader[p] )
+			{
+				if ( pageSizes[p] > 0 )
+					yield return (pageStarts[p], pageSizes[p], 0);
+				continue;
+			}
+			var list = pageHeaders[p];
+			if ( list is null )
+				continue;
+			for ( var i = 0; i < list.Count; i++ )
+			{
+				var skip = i == 0 ? 0 : list[i].Offset - (list[i - 1].Offset + list[i - 1].Size);
+				if ( skip < 0 )
+					throw new InvalidDataException( $"{name}: asset headers overlap in page {p}." );
+				if ( list[i].Size > 0 )
+					yield return (pageStarts[p] + list[i].Offset, list[i].Size, skip);
+			}
+		}
+	}
+
+	/// <summary>The asset headers in each header page, by offset; null for a page without any.</summary>
+	static List<(int Offset, int Size)>[] HeadersByPage( string name, int[] pageSizes, bool[] pageIsHeader, (RPak.PagePtr Ptr, int Size)[] headers )
+	{
+		var result = new List<(int Offset, int Size)>[pageSizes.Length];
+		foreach ( var (ptr, size) in headers )
+		{
+			if ( !ptr.IsValid || ptr.Index >= pageSizes.Length || !pageIsHeader[ptr.Index] )
+				continue;
+			if ( ptr.Offset + (long)size > pageSizes[ptr.Index] )
+				throw new InvalidDataException( $"{name}: asset header {ptr} + {size} is past its page." );
+			(result[ptr.Index] ??= []).Add( (ptr.Offset, size) );
+		}
+		foreach ( var list in result )
+			list?.Sort( ( a, b ) => a.Offset.CompareTo( b.Offset ) );
+		return result;
 	}
 
 	/// <summary>

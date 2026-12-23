@@ -78,9 +78,9 @@ public static class ModelRegistration
 
 	/// <summary>
 	/// Registers the models of every pak in <see cref="GameMount.BasePaks"/> matching <see cref="CatalogPaks"/>. The first pak
-	/// with a name wins. Returns how many were registered.
+	/// with a name wins.
 	/// </summary>
-	public static int Register( GameMount mount, MountContext context )
+	public static void Register( GameMount mount, MountContext context )
 	{
 		var paths = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var total = Stopwatch.StartNew();
@@ -90,34 +90,18 @@ public static class ModelRegistration
 		var cache = LoadCache();
 		var found = new (ulong Guid, string Name)[paks.Length][];
 		var errors = new string[paks.Length];
-		var fromCache = new bool[paks.Length];
+		var read = new List<int>();
 		for ( var i = 0; i < paks.Length; i++ )
 		{
 			if ( cache.TryGetValue( paks[i], out var entry ) && entry.Size == sizes[i] )
-			{
 				found[i] = entry.Models;
-				fromCache[i] = true;
-			}
+			else
+				read.Add( i );
 		}
 		var cacheMs = total.ElapsedMilliseconds;
 
-		// Paks not in the cache. Big ones (common.rpak) read their names in parallel themselves; the many small ones are
-		// read a pak per worker.
-		var big = new List<int>();
-		var small = new List<int>();
-		for ( var i = 0; i < paks.Length; i++ )
-		{
-			if ( !fromCache[i] )
-				(paks[i].StartsWith( "common", StringComparison.OrdinalIgnoreCase ) ? big : small).Add( i );
-		}
 		var readTimer = Stopwatch.StartNew();
-		foreach ( var i in big )
-			found[i] = ReadPak( mount, paks[i], parallel: true, out errors[i] );
-		Sandbox.Utility.Parallel.For( 0, small.Count, j =>
-		{
-			var i = small[j];
-			found[i] = ReadPak( mount, paks[i], parallel: false, out errors[i] );
-		} );
+		PakScan.Read( paks, read, found, errors, ( pak, parallel ) => ReadPak( mount, pak, parallel ) );
 		var readMs = readTimer.ElapsedMilliseconds;
 
 		var models = 0;
@@ -128,12 +112,13 @@ public static class ModelRegistration
 				context.AddError( $"{paks[i]}: models were not registered: {errors[i]}" );
 			if ( found[i] is null )
 				continue;
-			// Names are only remembered for lookups by name (maps) when the pak is indexed, so its GUIDs resolve.
-			var indexed = !fromCache[i] || GameMount.IsIndexedOnPurpose( paks[i] );
+			// Reading a pak remembers its names for lookups by name (maps). Names from the cache are only remembered for a pak
+			// that gets indexed anyway, so their GUIDs resolve.
+			var remember = !read.Contains( i ) && GameMount.IsIndexedOnPurpose( paks[i] );
 			var folder = GameMount.PakFolder( paks[i] );
 			foreach ( var (guid, name) in found[i] )
 			{
-				if ( fromCache[i] && indexed )
+				if ( remember )
 					mount.RememberModelName( guid, name );
 				if ( IsExcluded( name ) )
 				{
@@ -148,7 +133,10 @@ public static class ModelRegistration
 			}
 		}
 
-		if ( big.Count + small.Count > 0 )
+		if ( models == 0 )
+			context.AddError( "No Apex Legends models were found." );
+
+		if ( read.Count > 0 )
 		{
 			for ( var i = 0; i < paks.Length; i++ )
 			{
@@ -159,8 +147,7 @@ public static class ModelRegistration
 		}
 
 		LastReport = $"{models} models from {paks.Length} paks ({excluded} excluded) in {total.ElapsedMilliseconds} ms: "
-			+ $"{paks.Length - big.Count - small.Count} paks from the name cache ({cacheMs} ms), {big.Count + small.Count} read ({readMs} ms)";
-		return models;
+			+ $"{paks.Length - read.Count} paks from the name cache ({cacheMs} ms), {read.Count} read ({readMs} ms)";
 	}
 
 	/// <summary>The cached names: pak name to its file size and its models' GUIDs and names.</summary>
@@ -236,31 +223,22 @@ public static class ModelRegistration
 		}
 	}
 
-	/// <summary>The model assets of a pak with their names, or null (and an error) when the pak can't be read.</summary>
-	static (ulong, string)[] ReadPak( GameMount mount, string pakName, bool parallel, out string error )
+	/// <summary>The model assets of a pak with their names.</summary>
+	static (ulong, string)[] ReadPak( GameMount mount, string pakName, bool parallel )
 	{
-		error = null;
-		try
+		var pak = mount.GetPak( pakName );
+		var assets = pak.Assets.Where( a => a.Type == Mdl && a.HeaderSize >= 0x10 && a.Header.IsValid ).ToArray();
+		var names = ReadNames( pak, assets, parallel );
+		var result = new (ulong, string)[assets.Length];
+		for ( var i = 0; i < assets.Length; i++ )
 		{
-			var pak = mount.GetPak( pakName );
-			var assets = pak.Assets.Where( a => a.Type == Mdl && a.HeaderSize >= 0x10 && a.Header.IsValid ).ToArray();
-			var names = ReadNames( pak, assets, parallel );
-			var result = new (ulong, string)[assets.Length];
-			for ( var i = 0; i < assets.Length; i++ )
-			{
-				mount.RememberModelName( assets[i].Guid, names[i] );
-				result[i] = (assets[i].Guid, names[i]);
-			}
-			// A small pak's handle isn't kept: thousands of them would stay open. Its assets stay indexed by GUID.
-			if ( pak.Assets.Length <= KeepOpenAssetCount && !GameMount.IsIndexedOnPurpose( pakName ) )
-				mount.ReleasePak( pakName );
-			return result;
+			mount.RememberModelName( assets[i].Guid, names[i] );
+			result[i] = (assets[i].Guid, names[i]);
 		}
-		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
-		{
-			error = e.Message;
-			return null;
-		}
+		// A small pak's handle isn't kept: thousands of them would stay open. Its assets stay indexed by GUID.
+		if ( pak.Assets.Length <= KeepOpenAssetCount && !GameMount.IsIndexedOnPurpose( pakName ) )
+			mount.ReleasePak( pakName );
+		return result;
 	}
 
 	/// <summary>The names of model assets, as <see cref="ModelSource.ReadName"/> reads them: first the header pointers, then the strings.</summary>
@@ -273,7 +251,7 @@ public static class ModelRegistration
 		pak.ForEachByBlock( assets.Length, i => assets[i].Header, parallelFor, k =>
 		{
 			try { pointers[k] = pak.ReadPointer( assets[k].Header, 8 ); }
-			catch ( Exception e ) when ( e is InvalidDataException or IOException or NotSupportedException ) { pointers[k] = new RPak.PagePtr( -1, -1 ); }
+			catch ( Exception e ) when ( e.IsUnreadable() ) { pointers[k] = new RPak.PagePtr( -1, -1 ); }
 		} );
 
 		pak.ForEachByBlock( assets.Length, i => pointers[i], parallelFor, k =>
@@ -283,7 +261,7 @@ public static class ModelRegistration
 				var name = pak.ReadString( pointers[k], 512 );
 				names[k] = string.IsNullOrWhiteSpace( name ) ? null : name.Replace( '\\', '/' );
 			}
-			catch ( Exception e ) when ( e is InvalidDataException or IOException or NotSupportedException ) { }
+			catch ( Exception e ) when ( e.IsUnreadable() ) { }
 		} );
 		return names;
 	}

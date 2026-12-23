@@ -213,7 +213,7 @@ internal static class ModelSource
 		var indexOf = new Dictionary<ulong, int>();
 		for ( var i = 0; i < materials.Count; i++ )
 			indexOf.TryAdd( materials[i], i );
-		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		var names = new UniqueNames( StringComparer.OrdinalIgnoreCase, 2 );
 		var skins = new ModelSkin[m.Skins.Length];
 		for ( var f = 0; f < skins.Length; f++ )
 		{
@@ -239,11 +239,8 @@ internal static class ModelSource
 				}
 				slots[slot] = index;
 			}
-			var baseName = f < m.SkinNames.Length && !string.IsNullOrWhiteSpace( m.SkinNames[f] ) ? m.SkinNames[f].Trim() : $"skin{f}";
-			var name = baseName;
-			for ( var suffix = 2; !used.Add( name ); suffix++ )
-				name = $"{baseName}_{suffix}";
-			skins[f] = new ModelSkin( name, slots );
+			var name = f < m.SkinNames.Length && !string.IsNullOrWhiteSpace( m.SkinNames[f] ) ? m.SkinNames[f].Trim() : $"skin{f}";
+			skins[f] = new ModelSkin( names.Take( name ), slots );
 		}
 		return skins;
 	}
@@ -302,7 +299,7 @@ internal static class ModelSource
 			var name = pak.ReadString( pak.ReadPointer( asset.Header, 8 ), 512 );
 			return string.IsNullOrWhiteSpace( name ) ? null : name.Replace( '\\', '/' );
 		}
-		catch ( Exception e ) when ( e is InvalidDataException or IOException or NotSupportedException )
+		catch ( Exception e ) when ( e.IsUnreadable() )
 		{
 			return null;
 		}

@@ -196,7 +196,6 @@ public sealed class ModelAsset
 
 		var h = pak.Read( asset.Header, AssetHeaderSize );
 		RPak.PagePtr Ptr( int o ) => new( BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( o ) ), BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( o + 4 ) ) );
-		bool IsNull( RPak.PagePtr p ) => p.Index == 0 && p.Offset == 0;
 		bool InPak( RPak.PagePtr p ) => p.IsValid && p.Index < pak.PageCount && p.Offset < pak.PageSize( p.Index );
 
 		var hdrPtr = Ptr( 0 );
@@ -224,103 +223,55 @@ public sealed class ModelAsset
 		var animSeqs = Guids( Ptr( 0x50 ), BinaryPrimitives.ReadUInt16LittleEndian( h.AsSpan( 0x4A ) ), "anim sequence" );
 
 		var p = new StudioParser( studio, where );
-		var s = studio.AsSpan();
-
-		var bones = AnimRead.ReadStudioBones( studio, where );
-
-		// Materials and skins.
-		var texCount = p.U16( 0x90 );
-		var texOffset = p.Check( p.Abs( 0x92 ), texCount * 8, "texture table" );
-		var materials = new ulong[texCount];
-		for ( var i = 0; i < texCount; i++ )
-			materials[i] = BinaryPrimitives.ReadUInt64LittleEndian( s[(texOffset + i * 8)..] );
-
 		var skinRefs = p.U16( 0x94 );
-		var skinFamilies = p.U16( 0x96 );
-		var skinOffset = p.Check( p.Abs( 0x98 ), skinRefs * skinFamilies * 2, "skin table" );
-		var skins = new int[skinFamilies][];
-		for ( var f = 0; f < skinFamilies; f++ )
-		{
-			skins[f] = new int[skinRefs];
-			for ( var r = 0; r < skinRefs; r++ )
-				skins[f][r] = BinaryPrimitives.ReadUInt16LittleEndian( s[(skinOffset + (f * skinRefs + r) * 2)..] );
-		}
-		var skinNames = new string[skinFamilies];
-		if ( skinFamilies > 0 ) skinNames[0] = "default";
-		var skinNameTable = skinOffset + skinRefs * skinFamilies * 2;
-		for ( var f = 1; f < skinFamilies; f++ )
-		{
-			var o = skinNameTable + (f - 1) * 2;
-			skinNames[f] = o + 2 <= s.Length ? p.TryString( DecodeOffset( BinaryPrimitives.ReadUInt16LittleEndian( s[o..] ) ) ) : null;
-		}
+		var (skins, skinNames) = p.ReadSkins( skinRefs );
 
-		var bodyParts = p.ReadBodyParts( p.U16( 0x9A ), p.Abs( 0x9C ), skinRefs );
-
-		// LOD bone order.
-		var lodBoneTotal = p.U16( 0xB2 );
-		var lodBoneOffset = p.Check( p.Rel( 0xB0 ), lodBoneTotal * 2, "LOD bone list" );
-		var lodBoneOrder = new int[lodBoneTotal];
-		for ( var i = 0; i < lodBoneTotal; i++ )
-			lodBoneOrder[i] = BinaryPrimitives.ReadUInt16LittleEndian( s[(lodBoneOffset + i * 2)..] );
-
-		// Geometry.
-		var groupCount = p.U16( 0xC6 );
-		var groupOffset = p.Check( p.Rel( 0xC4 ), groupCount * 16, "geometry group table" );
-		var groups = new GeometryGroup[groupCount];
-		var dataSize = 0;
-		for ( var i = 0; i < groupCount; i++ )
-		{
-			var g = s.Slice( groupOffset + i * 16, 16 );
-			groups[i] = new GeometryGroup( BinaryPrimitives.ReadInt32LittleEndian( g ), BinaryPrimitives.ReadInt32LittleEndian( g[4..] ),
-				BinaryPrimitives.ReadInt32LittleEndian( g[8..] ), g[12], g[13], g[14], g[15] );
-			var gr = groups[i];
-			if ( gr.Offset < 0 || gr.StoredSize < 0 || gr.Size < 0 || (gr.Compression != 0 && gr.Compression != 3) || gr.LodMask == 0 )
-				throw new InvalidDataException( $"{where}: bad geometry group {i}: {gr}." );
-			dataSize = Math.Max( dataSize, gr.Offset + gr.StoredSize );
-		}
-		var lodCount = p.U16( 0xCA );
-		var lodDistOffset = p.Check( p.Rel( 0xC8 ), lodCount * 4, "LOD distance table" );
-		var lodDistances = new float[lodCount];
-		for ( var i = 0; i < lodCount; i++ )
-			lodDistances[i] = BinaryPrimitives.ReadSingleLittleEndian( s[(lodDistOffset + i * 4)..] );
-
-		var starpakSize = BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( 0x2C ) );
 		var inPak = Ptr( 0x18 );
-		if ( !IsNull( inPak ) && (!InPak( inPak ) || inPak.Offset + (long)dataSize > pak.PageSize( inPak.Index )) )
-			throw new InvalidDataException( $"{where}: in-pak geometry {inPak} + {dataSize} is outside its page." );
-		var optional = asset.StarpakOffset == -1 && asset.OptStarpakOffset != -1;
-		var spOffset = optional ? asset.OptStarpakOffset : asset.StarpakOffset;
-		var geometry = new StreamedGeometry
-		{
-			StarpakIndex = spOffset == -1 ? -1 : StarPak.StarpakIndex( spOffset ),
-			IsOptional = optional,
-			StarpakOffset = spOffset == -1 ? -1 : StarPak.DataOffset( spOffset ),
-			StarpakSize = starpakSize,
-			InPakData = IsNull( inPak ) ? new RPak.PagePtr( -1, -1 ) : inPak,
-			Groups = groups,
-			LodDistances = lodDistances,
-			DataSize = dataSize,
-		};
-		if ( geometry.StarpakIndex >= (optional ? pak.OptStarPaks : pak.StarPaks).Length )
-			throw new InvalidDataException( $"{where}: starpak index {geometry.StarpakIndex} is out of range." );
-		if ( geometry.StarpakIndex >= 0 && dataSize > starpakSize )
-			throw new InvalidDataException( $"{where}: geometry groups ({dataSize} bytes) overrun the starpak entry ({starpakSize} bytes)." );
+		var hasInPak = inPak.Index != 0 || inPak.Offset != 0;
+		var geometry = ReadGeometry( p, pak, asset, hasInPak ? inPak : new RPak.PagePtr( -1, -1 ), BinaryPrimitives.ReadInt32LittleEndian( h.AsSpan( 0x2C ) ), where );
+		if ( hasInPak && (!InPak( inPak ) || inPak.Offset + (long)geometry.DataSize > pak.PageSize( inPak.Index )) )
+			throw new InvalidDataException( $"{where}: in-pak geometry {inPak} + {geometry.DataSize} is outside its page." );
 
 		return new ModelAsset
 		{
 			Guid = asset.Guid,
 			Name = name ?? p.TryString( p.Abs( 0x08 ) ),
 			RawStudioHdr = studio,
-			Bones = bones,
-			BodyParts = bodyParts,
-			MaterialGuids = materials,
+			Bones = AnimRead.ReadStudioBones( studio, where ),
+			BodyParts = p.ReadBodyParts( p.U16( 0x9A ), p.Abs( 0x9C ), skinRefs ),
+			MaterialGuids = p.ReadMaterials(),
 			Skins = skins,
 			SkinNames = skinNames,
 			AnimRigGuids = animRigs,
 			AnimSequenceGuids = animSeqs,
-			LodBoneOrder = lodBoneOrder,
+			LodBoneOrder = p.ReadLodBoneOrder(),
 			Geometry = geometry,
 		};
+	}
+
+	/// <summary>Where the model's geometry is: its groups, and the starpak entry or in-pak copy that holds them.</summary>
+	/// <param name="inPak">The in-pak copy, or an invalid pointer when there is none.</param>
+	static StreamedGeometry ReadGeometry( StudioParser p, RPak pak, RPak.Asset asset, RPak.PagePtr inPak, int starpakSize, string where )
+	{
+		var groups = p.ReadGeometryGroups();
+		var optional = asset.StarpakOffset == -1 && asset.OptStarpakOffset != -1;
+		var offset = optional ? asset.OptStarpakOffset : asset.StarpakOffset;
+		var geometry = new StreamedGeometry
+		{
+			StarpakIndex = offset == -1 ? -1 : StarPak.StarpakIndex( offset ),
+			IsOptional = optional,
+			StarpakOffset = offset == -1 ? -1 : StarPak.DataOffset( offset ),
+			StarpakSize = starpakSize,
+			InPakData = inPak,
+			Groups = groups,
+			LodDistances = p.ReadLodDistances(),
+			DataSize = groups.Length == 0 ? 0 : groups.Max( g => g.Offset + g.StoredSize ),
+		};
+		if ( geometry.StarpakIndex >= (optional ? pak.OptStarPaks : pak.StarPaks).Length )
+			throw new InvalidDataException( $"{where}: starpak index {geometry.StarpakIndex} is out of range." );
+		if ( geometry.StarpakIndex >= 0 && geometry.DataSize > starpakSize )
+			throw new InvalidDataException( $"{where}: geometry groups ({geometry.DataSize} bytes) overrun the starpak entry ({starpakSize} bytes)." );
+		return geometry;
 	}
 
 	// ------------------------------------------------------------------ geometry reading
@@ -400,6 +351,73 @@ public sealed class ModelAsset
 
 		public string String( int offset, string what ) =>
 			TryString( Check( offset, 1, what ) ) ?? throw new InvalidDataException( $"{_where}: no {what} at +0x{offset:X}." );
+
+		public ulong[] ReadMaterials()
+		{
+			var materials = new ulong[U16( 0x90 )];
+			var offset = Check( Abs( 0x92 ), materials.Length * 8, "texture table" );
+			for ( var i = 0; i < materials.Length; i++ )
+				materials[i] = BinaryPrimitives.ReadUInt64LittleEndian( _data.AsSpan( offset + i * 8 ) );
+			return materials;
+		}
+
+		/// <summary>Each skin family's material per slot, and the families' names (after the table; the first has none stored).</summary>
+		public (int[][] Skins, string[] Names) ReadSkins( int slots )
+		{
+			var families = U16( 0x96 );
+			var offset = Check( Abs( 0x98 ), slots * families * 2, "skin table" );
+			var skins = new int[families][];
+			for ( var f = 0; f < families; f++ )
+				skins[f] = ReadU16s( offset + f * slots * 2, slots );
+
+			var names = new string[families];
+			if ( families > 0 ) names[0] = "default";
+			var nameTable = offset + slots * families * 2;
+			for ( var f = 1; f < families; f++ )
+			{
+				var o = nameTable + (f - 1) * 2;
+				names[f] = o + 2 <= _data.Length ? TryString( Abs( o ) ) : null;
+			}
+			return (skins, names);
+		}
+
+		public int[] ReadLodBoneOrder()
+		{
+			var count = U16( 0xB2 );
+			return ReadU16s( Check( Rel( 0xB0 ), count * 2, "LOD bone list" ), count );
+		}
+
+		public GeometryGroup[] ReadGeometryGroups()
+		{
+			var groups = new GeometryGroup[U16( 0xC6 )];
+			var offset = Check( Rel( 0xC4 ), groups.Length * 16, "geometry group table" );
+			for ( var i = 0; i < groups.Length; i++ )
+			{
+				var g = _data.AsSpan( offset + i * 16, 16 );
+				var group = groups[i] = new GeometryGroup( BinaryPrimitives.ReadInt32LittleEndian( g ), BinaryPrimitives.ReadInt32LittleEndian( g[4..] ),
+					BinaryPrimitives.ReadInt32LittleEndian( g[8..] ), g[12], g[13], g[14], g[15] );
+				if ( group.Offset < 0 || group.StoredSize < 0 || group.Size < 0 || (group.Compression != 0 && group.Compression != 3) || group.LodMask == 0 )
+					throw new InvalidDataException( $"{_where}: bad geometry group {i}: {group}." );
+			}
+			return groups;
+		}
+
+		public float[] ReadLodDistances()
+		{
+			var distances = new float[U16( 0xCA )];
+			var offset = Check( Rel( 0xC8 ), distances.Length * 4, "LOD distance table" );
+			for ( var i = 0; i < distances.Length; i++ )
+				distances[i] = BinaryPrimitives.ReadSingleLittleEndian( _data.AsSpan( offset + i * 4 ) );
+			return distances;
+		}
+
+		int[] ReadU16s( int offset, int count )
+		{
+			var values = new int[count];
+			for ( var i = 0; i < count; i++ )
+				values[i] = U16( offset + i * 2 );
+			return values;
+		}
 
 		public BodyPart[] ReadBodyParts( int count, int offset, int skinRefs )
 		{
