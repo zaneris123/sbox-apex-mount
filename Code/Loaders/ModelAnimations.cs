@@ -114,9 +114,11 @@ internal static class ModelAnimations
 			r.Add( sequences[i] );
 			references[i] = r;
 		}
+		// All descriptions are read first either way: a wanted delta's reference may be an animation the project left out.
+		var wanted = AnimationChoice.For( model.Name );
 		Sandbox.Utility.Parallel.For( 0, jobs.Count, i =>
 		{
-			if ( sequences[i] is null ) return;
+			if ( sequences[i] is null || wanted is not null && !wanted( ShortName( sequences[i].Name, jobs[i].Guid ) ) ) return;
 			try
 			{
 				var seq = sequences[i];
