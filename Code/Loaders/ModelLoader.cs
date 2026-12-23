@@ -92,6 +92,7 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 		if ( PropCollision && source.Collision is { } collision && source.Bones.Count <= 1 && source.Animations is not { Count: > 0 } )
 			builder.AddCollisionMesh( ModelSource.Vec3( collision.Positions ).AsSpan(), collision.Indices.AsSpan() );
 
+		AddHitboxes( builder, source, boneNames );
 		materials.AddGroups( builder );
 		builder.WithViewBounds( viewBounds );
 		return KeepMaterials( builder.Create(), materials.All );
@@ -277,6 +278,51 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 		if ( failed > 0 )
 			Log.Warning( $"{name}: {failed} of {animations.Count} animations could not be added (first: {first})" );
 	}
+
+	/// <summary>
+	/// The model's hitbox sets, for traces with UseHitboxes (a <see cref="ModelHitboxes"/> component places them). Each box is
+	/// tagged "hitbox" and with its body part (<see cref="HitGroupTag"/>), and "crit" when it counts as a critical hit
+	/// whatever its body part is.
+	/// </summary>
+	static void AddHitboxes( ModelBuilder builder, IModelSource source, string[] boneNames )
+	{
+		// Most models have one set with nothing in it. (s&box would also skip an empty default set and use the next.)
+		if ( source.HitboxSets is not { Count: > 0 } sets || sets[0].Hitboxes.Length == 0 )
+			return;
+		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		for ( var i = 0; i < sets.Count; i++ )
+		{
+			var baseName = !string.IsNullOrWhiteSpace( sets[i].Name ) ? sets[i].Name : i == 0 ? "default" : $"hitboxset{i}";
+			var setName = baseName;
+			for ( var suffix = 2; !used.Add( setName ); suffix++ )
+				setName = $"{baseName}_{suffix}";
+			var set = builder.AddHitboxSet( setName );
+			for ( var k = 0; k < sets[i].Hitboxes.Length; k++ )
+			{
+				var box = sets[i].Hitboxes[k];
+				var hitbox = set.AddBox( $"hitbox_{k}", boneNames[box.Bone], new BBox( box.Min, box.Max ) );
+				hitbox.AddTag( "hitbox" );
+				hitbox.AddTag( HitGroupTag( box.Group ) );
+				if ( box.Critical )
+					hitbox.AddTag( "crit" );
+			}
+		}
+	}
+
+	/// <summary>The tag for one of Source's hit groups (HITGROUP_HEAD and so on).</summary>
+	static string HitGroupTag( int group ) => group switch
+	{
+		0 => "generic",
+		1 => "head",
+		2 => "chest",
+		3 => "stomach",
+		4 => "left_arm",
+		5 => "right_arm",
+		6 => "left_leg",
+		7 => "right_leg",
+		10 => "gear",
+		_ => $"group_{group}"
+	};
 
 	static string[] GetBoneNames( IReadOnlyList<ModelBone> bones )
 	{

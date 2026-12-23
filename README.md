@@ -30,6 +30,7 @@ were tested, and there will be rough edges.
 - **Models** from the shared paks, legend skins and charms: meshes, LODs, skins (material groups), skeletons and
   collision. Animations are decoded when a model is loaded. Collision is Apex's own: the simple shape players move
   against, so props like plants and cables aren't solid. Trace with `UseRenderMeshes` to hit the exact visible surface.
+  Hitboxes are Apex's own too, tagged `hitbox` and with their body part (`head`, `chest`, `left_leg` and so on).
 - **Materials and textures**: Respawn's specular/gloss materials drawn with the mount's own shader, adapted from
   Facepunch's Titanfall 2 shader: the textures are bound as they are (albedo, normal, gloss, specular, AO, cavity,
   emissive, opacity) and specular/gloss becomes metal/roughness per pixel. Blending, alpha testing, two-sided
