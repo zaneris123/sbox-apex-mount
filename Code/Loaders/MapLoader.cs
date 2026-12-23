@@ -278,7 +278,9 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 				builder.AddCollisionMesh( cell.CollisionPositions.AsSpan(), cell.CollisionIndices.AsSpan() );
 			if ( !hasRender && !hasCollision )
 				continue;
-			var model = builder.Create();
+			// With the material each lightmapped copy was made from: a copy may share its original's textures.
+			var model = ModelLoader.KeepMaterials( builder.Create(),
+				cell.Batches.SelectMany( b => new[] { materials[b.Key], materials.GetValueOrDefault( b.Key.Split( '@' )[0] ) } ) );
 			_models.Add( model );
 
 			var go = new GameObject( true, name ) { Parent = geometry, IsStatic = true };

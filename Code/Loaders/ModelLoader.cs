@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using ApexMount.Formats;
 
 namespace ApexMount;
@@ -93,7 +94,21 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 
 		materials.AddGroups( builder );
 		builder.WithViewBounds( viewBounds );
-		return builder.Create();
+		return KeepMaterials( builder.Create(), materials.All );
+	}
+
+	static readonly ConditionalWeakTable<Model, Material[]> modelMaterials = new();
+
+	/// <summary>
+	/// Keeps these materials alive for as long as the model is. A model refers to its materials natively only, but it's the
+	/// C# material that holds the textures set on it: without this they're freed by the next garbage collection, and the
+	/// model is drawn without them.
+	/// </summary>
+	internal static Model KeepMaterials( Model model, IEnumerable<Material> materials )
+	{
+		if ( model is not null )
+			modelMaterials.AddOrUpdate( model, materials.Where( m => m is not null ).Distinct().ToArray() );
+		return model;
 	}
 
 	/// <summary>
@@ -126,6 +141,9 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 				_order.Add( slot );
 			return material;
 		}
+
+		/// <summary>Every material used so far, with the ones copied for a slot: a copy may share its original's textures.</summary>
+		public IEnumerable<Material> All => _byIndex.Values.Concat( _defaults.Values );
 
 		/// <summary>One material group per skin family, named as the family. Nothing for a model with a single family.</summary>
 		public void AddGroups( ModelBuilder builder )

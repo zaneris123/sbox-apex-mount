@@ -494,7 +494,7 @@ public sealed class GameMount : BaseGameMount
 		}
 	}
 
-	/// <summary>Holds the materials of the model being built until it holds them itself: <see cref="_materials"/> is weak.</summary>
+	/// <summary>Holds the materials of the model being built until <see cref="ModelLoader.KeepMaterials"/> does: <see cref="_materials"/> is weak.</summary>
 	Material[] _buildingMaterials;
 
 	/// <summary>
