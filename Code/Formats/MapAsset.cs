@@ -235,10 +235,18 @@ public sealed partial class MapAsset
 	public byte[] GetLump( int id ) =>
 		TryGetLump( id, out var data ) ? data : throw new KeyNotFoundException( $"{Name}: lump 0x{id:X2} is not in the map's paks." );
 
-	/// <summary>Drops cached lumps (the big ones are tens of MB).</summary>
-	public void ClearCache()
+	/// <summary>
+	/// Drops what the world meshes were built from, and the meshes themselves (180 MB of lumps alone on a battle royale map).
+	/// Anything asked for again is read again.
+	/// </summary>
+	public void ReleaseGeometry()
 	{
-		lock ( _lock ) _cache.Clear();
+		lock ( _lock )
+			foreach ( var id in MeshLumps )
+				_cache.Remove( id );
+		_vertices = _normals = null;
+		_indices = null;
+		_world = null;
 	}
 
 	// ------------------------------------------------------------------ typed lumps

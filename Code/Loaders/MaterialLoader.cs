@@ -172,9 +172,6 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		material.Attributes.Set( "UsesBakedLightingFromProbe", lit );
 	}
 
-	/// <summary>Drops static state that refers to a mount that's shutting down.</summary>
-	internal static void ReleaseCaches( GameMount mount ) { }
-
 	static Texture flatNormal;
 
 	/// <summary>A 1x1 tangent-space normal pointing straight out (X and Y at 0.5, as BC5 stores them).</summary>

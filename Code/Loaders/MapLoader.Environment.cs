@@ -323,7 +323,10 @@ partial class MapLoader
 		return slot => (uint)slot < (uint)listed.Count && worldLights[listed[slot]].Type is MapAsset.WorldLightPoint or MapAsset.WorldLightSpot ? listed[slot] : -1;
 	}
 
-	const int ProbeBrick = 2048, ProbeCells = 8, ProbeHashCell = 256;
+	// A brick is a grid of cells the size of the hash's, with a probe in the middle of each. A probe takes a sample point up
+	// to ProbeSearch cells away, so a brick's window is its own cells and that many around them.
+	const int ProbeCells = 8, ProbeHashCell = 256, ProbeBrick = ProbeCells * ProbeHashCell;
+	const int ProbeSearch = 4, ProbeWindow = ProbeCells + 2 * ProbeSearch;
 
 	// Source's ambient cube order, as ProbeTextureData takes it: +X, -X, +Y, -Y, +Z, -Z.
 	static readonly Vector3[] CubeAxes = [new( 1, 0, 0 ), new( -1, 0, 0 ), new( 0, 1, 0 ), new( 0, -1, 0 ), new( 0, 0, 1 ), new( 0, 0, -1 )];
@@ -361,19 +364,34 @@ partial class MapLoader
 			bricks.Add( Key( refs[i].Position, ProbeBrick ) );
 		}
 
-		int Nearest( Vector3 p )
+		// The sample points in and around a brick, by hash cell: one lookup each, as the brick's probes search the same cells.
+		List<int>[] Window( (int X, int Y, int Z) brick )
 		{
-			var (cx, cy, cz) = Key( p, ProbeHashCell );
+			var window = new List<int>[ProbeWindow * ProbeWindow * ProbeWindow];
+			for ( var z = 0; z < ProbeWindow; z++ )
+				for ( var y = 0; y < ProbeWindow; y++ )
+					for ( var x = 0; x < ProbeWindow; x++ )
+						window[x + ProbeWindow * (y + ProbeWindow * z)] = hash.GetValueOrDefault(
+							(brick.X * ProbeCells + x - ProbeSearch, brick.Y * ProbeCells + y - ProbeSearch, brick.Z * ProbeCells + z - ProbeSearch) );
+			return window;
+		}
+
+		// The sample point nearest a probe, which is in this cell of the window.
+		int Nearest( List<int>[] window, int cx, int cy, int cz, Vector3 p )
+		{
 			var best = -1;
 			var bestDistance = float.MaxValue;
 			// Widen ring by ring; once something is found, one more ring covers anything nearer across a cell edge.
-			for ( var ring = 0; ring <= 4; ring++ )
+			for ( var ring = 0; ring <= ProbeSearch; ring++ )
 			{
 				for ( var x = -ring; x <= ring; x++ )
 					for ( var y = -ring; y <= ring; y++ )
-						for ( var z = -ring; z <= ring; z++ )
+					{
+						// Inside the ring's faces only its two ends in z are new
+						var step = ring == 0 || Math.Abs( x ) == ring || Math.Abs( y ) == ring ? 1 : 2 * ring;
+						for ( var z = -ring; z <= ring; z += step )
 						{
-							if ( Math.Max( Math.Abs( x ), Math.Max( Math.Abs( y ), Math.Abs( z ) ) ) != ring || !hash.TryGetValue( (cx + x, cy + y, cz + z), out var list ) )
+							if ( window[cx + x + ProbeWindow * (cy + y + ProbeWindow * (cz + z))] is not { } list )
 								continue;
 							foreach ( var i in list )
 							{
@@ -382,6 +400,7 @@ partial class MapLoader
 									(best, bestDistance) = (i, distance);
 							}
 						}
+					}
 				if ( best >= 0 && MathF.Sqrt( bestDistance ) <= ring * ProbeHashCell )
 					break;
 			}
@@ -391,25 +410,28 @@ partial class MapLoader
 		var atlas = new ProbeAtlas( $"apex/maps/{MapName}" );
 		var root = new GameObject( false, "light probe volumes" ) { Parent = world };
 		var counts = new Vector3Int( ProbeCells, ProbeCells, ProbeCells );
-		var cube = new Vector3[6];
 		// The sun is indexed light 0 (ConfigureSunForProbes). The game's model shaders light a model with the sun whenever
 		// its probe's sun visibility (skyDirSunVis.w) is above zero, shadowed by the cascades, and only use that visibility
 		// past the last cascade. Probes store it as 8192 (lit) or small (shadowed, gate still open), so in cascade range
 		// every probe gets the whole sun and the cascades decide.
 		int[] sunLight = [0, -1, -1, -1];
-		var sunStrength = new float[4];
-		foreach ( var (bx, by, bz) in bricks )
+		var brickList = bricks.ToArray();
+		var bricksData = new ProbeTextureData[brickList.Length];
+		Sandbox.Utility.Parallel.For( 0, brickList.Length, b =>
 		{
-			var mins = new Vector3( bx, by, bz ) * ProbeBrick;
+			var mins = new Vector3( brickList[b].Item1, brickList[b].Item2, brickList[b].Item3 ) * ProbeBrick;
+			var window = Window( brickList[b] );
 			var data = new ProbeTextureData( counts );
+			var cube = new Vector3[6];
+			var sunStrength = new float[4];
 			for ( var z = 0; z < ProbeCells; z++ )
 				for ( var y = 0; y < ProbeCells; y++ )
 					for ( var x = 0; x < ProbeCells; x++ )
 					{
-						var position = mins + new Vector3( x + 0.5f, y + 0.5f, z + 0.5f ) * (ProbeBrick / (float)ProbeCells);
+						var position = mins + new Vector3( x + 0.5f, y + 0.5f, z + 0.5f ) * ProbeHashCell;
 						Array.Clear( cube );
 						sunStrength[0] = 1;
-						if ( Nearest( position ) is var nearest and >= 0 )
+						if ( Nearest( window, x + ProbeSearch, y + ProbeSearch, z + ProbeSearch, position ) is var nearest and >= 0 )
 						{
 							var probe = probes.AsSpan( refs[nearest].Probe * MapAsset.LightProbeSize, MapAsset.LightProbeSize );
 							ProbeCube( probe, position, skyColor, worldLights, resolve, cube );
@@ -417,10 +439,16 @@ partial class MapLoader
 						}
 						data.Write( x + ProbeCells * (y + ProbeCells * z), cube, sunLight, sunStrength );
 					}
+			bricksData[b] = data;
+		} );
+		for ( var b = 0; b < brickList.Length; b++ )
+		{
+			var (bx, by, bz) = brickList[b];
+			var mins = new Vector3( bx, by, bz ) * ProbeBrick;
 			var go = new GameObject( false, $"light probes {bx} {by} {bz}" ) { Parent = root, LocalPosition = mins + ProbeBrick / 2f };
 			var volume = go.AddComponent<LightProbeVolume>();
 			volume.Bounds = new BBox( new Vector3( -ProbeBrick / 2f ), new Vector3( ProbeBrick / 2f ) );
-			atlas.Add( volume, counts, data );
+			atlas.Add( volume, counts, bricksData[b] );
 			go.Enabled = true;
 		}
 		atlas.Finish();

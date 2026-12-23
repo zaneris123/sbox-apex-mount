@@ -92,6 +92,9 @@ internal static class ModelSource
 			throw new NotSupportedException( $"{pak.Name} {asset.Guid:X16}: mdl_ v{asset.Version} is not supported." );
 
 		var m = ModelAsset.Read( pak, asset );
+		// s&box's vertices name their bones in a byte.
+		if ( m.Bones.Length > 256 )
+			Log.Warning( $"{m.Name}: {m.Bones.Length} bones; vertices on those past the first 256 will move with the wrong bone." );
 		// Every LOD. Each geometry group is compressed on its own, so the groups are read and decoded in parallel.
 		var lods = ReadLods( pak, m, mount.GetStarPak );
 

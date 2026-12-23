@@ -202,6 +202,8 @@ internal static class MapSource
 			first = false;
 		}
 
+		// The lighting is still to be read; the geometry has been copied out.
+		map.ReleaseGeometry();
 		return new Adapter( name, bounds, world, entities.Entities, props, map );
 	}
 

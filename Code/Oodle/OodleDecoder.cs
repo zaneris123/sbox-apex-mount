@@ -1,7 +1,7 @@
 // Oodle Leviathan decompressor, ported to safe C# from ooz (https://github.com/powzix/ooz).
 // Copyright (C) 2016, Powzix. Licensed under the GNU General Public License v3 or later.
 // This port keeps ooz's structure and names so it can be checked against kraken.cpp line by line.
-// Only the Leviathan codec (decoder type 12) is ported, because that is what Apex Legends RPaks use.
+// Leviathan (decoder type 12) is what Apex Legends RPaks use; Kraken (6) and Mermaid (10) are used in its starpaks.
 
 using System;
 using System.Buffers.Binary;
@@ -14,7 +14,7 @@ namespace ApexMount.Oodle;
 public delegate void ReadBytes( long position, Span<byte> destination );
 
 /// <summary>
-/// Decompresses an Oodle Leviathan stream. All buffers live in one array so that ooz's pointer arithmetic
+/// Decompresses an Oodle Leviathan, Kraken or Mermaid stream. All buffers live in one array so that ooz's pointer arithmetic
 /// becomes index arithmetic: the output, then scratch, then the input. A decoder is reused, buffers and all, once it's done:
 /// a map decompresses gigabytes of textures, and new buffers for each kept the process's memory far above what's in use.
 /// </summary>
@@ -368,7 +368,7 @@ public sealed partial class OodleDecoder
 		}
 
 		if ( !isKrakenDecoder )
-			throw new NotSupportedException( $"Oodle decoder type {hdr.DecoderType} is not supported (only Leviathan)." );
+			throw new NotSupportedException( $"Oodle decoder type {hdr.DecoderType} is not supported (only Leviathan, Kraken and Mermaid)." );
 
 		src = ParseQuantumHeader( ref qhdr, src, hdr.UseChecksums );
 		if ( src < 0 || src > srcEnd )
@@ -415,7 +415,7 @@ public sealed partial class OodleDecoder
 		else if ( hdr.DecoderType == 10 )
 			n = Mermaid_DecodeQuantum( dstStart + offset, dstStart + offset + dstBytesLeft, dstStart, src, src + (int)qhdr.CompressedSize, scratchBase, scratchEnd );
 		else
-			throw new NotSupportedException( $"Oodle decoder type {hdr.DecoderType} is not supported (only Leviathan)." );
+			throw new NotSupportedException( $"Oodle decoder type {hdr.DecoderType} is not supported (only Leviathan, Kraken and Mermaid)." );
 
 		if ( n != qhdr.CompressedSize )
 			return false;

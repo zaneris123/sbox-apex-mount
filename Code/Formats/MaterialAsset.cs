@@ -218,7 +218,13 @@ public sealed class MaterialAsset
 	/// top byte of <see cref="Flags"/> are clear on these and set on every lit surface (0x56, 0x46, 0x72 tops; effects are
 	/// 0x10, 0x80, 0x40, 0x00), checked over common.rpak's 14,000 colour materials.
 	/// </summary>
-	public bool IsUnlitEffect => ((Flags >> 24) & 0x06) == 0;
+	public bool IsUnlitEffect => IsUnlit( Flags );
+
+	static bool IsUnlit( uint flags ) => ((flags >> 24) & 0x06) == 0;
+
+	/// <summary><see cref="IsUnlitEffect"/> without reading the rest of the material.</summary>
+	public static bool ReadIsUnlitEffect( RPak pak, RPak.Asset asset ) =>
+		IsUnlit( BinaryPrimitives.ReadUInt32LittleEndian( pak.Read( asset.Header with { Offset = asset.Header.Offset + 0x84 }, 4 ) ) );
 
 	/// <summary>
 	/// Alpha tested (cut out): bit 0x10 of <see cref="Flags"/>. Set on exactly the materials with an alpha-test cutoff
@@ -622,6 +628,15 @@ public static class ShaderSetReflection
 {
 	static readonly Dictionary<ulong, Dictionary<int, string>> Cache = new();
 
+	/// <summary>Forgets every shader read, when the mount shuts down.</summary>
+	public static void ReleaseCaches()
+	{
+		lock ( Cache )
+			Cache.Clear();
+		lock ( Shaders )
+			Shaders.Clear();
+	}
+
 	/// <summary>Texture register (space 0) to binding name for both shaders of a set, or null.</summary>
 	public static Dictionary<int, string> GetTextureSlotNames( ulong shaderSetGuid, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
 	{
@@ -654,8 +669,10 @@ public static class ShaderSetReflection
 			result = null;
 		}
 
-		lock ( Cache )
-			Cache[shaderSetGuid] = result;
+		// Nothing found may only mean that its pak isn't open yet, so that isn't remembered.
+		if ( result is not null )
+			lock ( Cache )
+				Cache[shaderSetGuid] = result;
 		return result;
 	}
 

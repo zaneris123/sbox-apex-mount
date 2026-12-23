@@ -120,7 +120,7 @@ public sealed class GameMount : BaseGameMount
 	{
 		if ( !TryFindAsset( g, out var pakName, out var asset ) || asset.Type != Matl || !MaterialAsset.CanRead( asset ) )
 			return false;
-		try { return MaterialAsset.Read( GetPak( pakName ), asset ).IsUnlitEffect; }
+		try { return MaterialAsset.ReadIsUnlitEffect( GetPak( pakName ), asset ); }
 		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException ) { return false; }
 	} );
 
@@ -137,7 +137,7 @@ public sealed class GameMount : BaseGameMount
 	{
 		// Static caches that point back at this mount would keep it, its loaders and everything they built alive after
 		// an unmount.
-		MaterialLoader.ReleaseCaches( this );
+		ShaderSetReflection.ReleaseCaches();
 		MapLoader.ReleaseIndexes();
 		foreach ( var pak in _paks.Values )
 		{
@@ -167,6 +167,7 @@ public sealed class GameMount : BaseGameMount
 		_preparedModels.Clear();
 		_preparedMaterials.Clear();
 		_preparedTextures.Clear();
+		_effectMaterials.Clear();
 		_materialPaths = [];
 		_texturePaths = [];
 	}
@@ -543,6 +544,15 @@ public sealed class GameMount : BaseGameMount
 	}
 
 	/// <summary>
+	/// These assets in the order the paks hold them. Reads near each other share decompressed blocks (16 MiB, which take a
+	/// quarter of a second each); in any other order a big load evicts and decompresses the same ones over and over.
+	/// </summary>
+	internal ulong[] InPakOrder( IEnumerable<ulong> guids ) => guids
+		.Select( g => (Guid: g, Found: TryFindAsset( g, out var pak, out var asset ), Pak: pak, asset.Header) )
+		.OrderBy( a => a.Found ? a.Pak : "", StringComparer.OrdinalIgnoreCase ).ThenBy( a => a.Header.Index ).ThenBy( a => a.Header.Offset )
+		.Select( a => a.Guid ).ToArray();
+
+	/// <summary>
 	/// Does the CPU work for these models and materials (and the materials of these models) in parallel: decodes the
 	/// models, reads and packs the materials' textures. <see cref="GetModel(ulong)"/> and <see cref="GetMaterial"/> then
 	/// only create GPU resources, on the calling thread. GUIDs already built, or not found, are skipped.
@@ -569,9 +579,9 @@ public sealed class GameMount : BaseGameMount
 			} );
 		}
 
-		var materials = materialGuids.Concat( models.SelectMany( g => _preparedModels.TryGetValue( g, out var m ) ? m.MaterialGuids : [] ) )
+		var materials = InPakOrder( materialGuids.Concat( models.SelectMany( g => _preparedModels.TryGetValue( g, out var m ) ? m.MaterialGuids : [] ) )
 			.Where( g => g != 0 && !_materials.Contains( g ) && !_preparedMaterials.ContainsKey( g )
-				&& TryFindAsset( g, out _, out var a ) && a.Type == Matl ).Distinct().ToArray();
+				&& TryFindAsset( g, out _, out var a ) && a.Type == Matl ).Distinct() );
 		using ( LoadStats.Measure( "prefetch materials (wall)" ) )
 		{
 			Sandbox.Utility.Parallel.For( 0, materials.Length, i =>
@@ -602,7 +612,7 @@ public sealed class GameMount : BaseGameMount
 		_preparedMaterials.Clear();
 		_preparedTextures.Clear();
 		OodleDecoder.ReleaseIdle();
-		OodleBlockReader.ReleaseSpare();
+		OodleBlockReader.ReleaseAll();
 		_models.Prune();
 		_materials.Prune();
 		_textures.Prune();

@@ -59,11 +59,17 @@ public sealed class OodleBlockReader
 		}
 	}
 
-	/// <summary>Frees the block buffers kept for reuse. Call when a big load is done.</summary>
-	public static void ReleaseSpare()
+	/// <summary>Frees every cached block and the buffers kept for reuse. Call when a big load is done.</summary>
+	public static void ReleaseAll()
 	{
 		lock ( SharedCache )
+		{
+			foreach ( var block in SharedCache )
+				block.Cached = false;
+			SharedCache.Clear();
+			_cachedBytes = 0;
 			Spare.Clear();
+		}
 	}
 
 	public long Length => _dstLength;
@@ -208,7 +214,8 @@ public sealed class OodleBlockReader
 			lock ( SharedCache )
 				Spare.TryPop( out data );
 		data ??= new byte[dstLength];
-		OodleDecoder.Decompress( _read, srcStart, (int)(srcEnd - srcStart), data );
+		using ( LoadStats.Measure( "block decompress" ) )
+			OodleDecoder.Decompress( _read, srcStart, (int)(srcEnd - srcStart), data );
 		return data;
 	}
 

@@ -171,15 +171,21 @@ public sealed partial class OodleDecoder
 
 	private static readonly uint[] CodePrefixOrg = { 0x0, 0x0, 0x2, 0x6, 0xE, 0x1E, 0x3E, 0x7E, 0xFE, 0x1FE, 0x2FE, 0x3FE };
 
+	// DecodeBytesType12's tables, filled anew for every block it decodes.
+	private readonly uint[] codePrefix = new uint[12];
+	private readonly byte[] syms = new byte[1280];
+	private readonly byte[] lenLut = new byte[2048 + 16];
+	private readonly byte[] symLut = new byte[2048 + 16];
+	private readonly byte[] revLen = new byte[2048];
+	private readonly byte[] revSym = new byte[2048];
+
 	private int DecodeBytesType12( int src, int srcSize, int output, int outputSize, int type )
 	{
 		var srcEnd = src + srcSize;
 		var bits = new BitReader { BitPos = 24, Bits = 0, P = src, PEnd = srcEnd };
 		Refill( ref bits );
 
-		var codePrefix = new uint[CodePrefixOrg.Length];
 		Array.Copy( CodePrefixOrg, codePrefix, CodePrefixOrg.Length );
-		var syms = new byte[1280];
 		int numSyms;
 		if ( ReadBitNoRefill( ref bits ) == 0 )
 			numSyms = HuffReadCodeLengthsOld( ref bits, syms, codePrefix );
@@ -198,13 +204,9 @@ public sealed partial class OodleDecoder
 			return src - srcEnd;
 		}
 
-		var lenLut = new byte[2048 + 16];
-		var symLut = new byte[2048 + 16];
 		if ( !HuffMakeLut( CodePrefixOrg, codePrefix, lenLut, symLut, syms ) )
 			return -1;
 
-		var revLen = new byte[2048];
-		var revSym = new byte[2048];
 		ReverseBitsArray2048( lenLut, revLen );
 		ReverseBitsArray2048( symLut, revSym );
 
@@ -246,12 +248,12 @@ public sealed partial class OodleDecoder
 	/// <summary>The LUT is indexed by MSB-first codes; the decoder reads LSB-first, so index i maps to reverse11(i).</summary>
 	private static void ReverseBitsArray2048( byte[] input, byte[] output )
 	{
-		for ( var i = 0; i < 2048; i++ )
-		{
-			var r = (int)(BitReverse32( (uint)i ) >> 21);
-			output[i] = input[r];
-		}
+		var reversed = Reversed11;
+		for ( var i = 0; i < reversed.Length; i++ )
+			output[i] = input[reversed[i]];
 	}
+
+	private static readonly ushort[] Reversed11 = Enumerable.Range( 0, 2048 ).Select( i => (ushort)(BitReverse32( (uint)i ) >> 21) ).ToArray();
 
 	private static uint BitReverse32( uint v )
 	{
@@ -263,6 +265,7 @@ public sealed partial class OodleDecoder
 
 	private bool DecodeBytesCore( int dst, int dstEnd, int src, int srcMidOrg, int srcEndOrg, byte[] bits2len, byte[] bits2sym )
 	{
+		var m = this.m;
 		int srcMid = srcMidOrg, srcEnd = srcEndOrg;
 		uint srcBits = 0, srcMidBits = 0, srcEndBits = 0;
 		int srcBitpos = 0, srcMidBitpos = 0, srcEndBitpos = 0;

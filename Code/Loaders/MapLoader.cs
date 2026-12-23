@@ -71,9 +71,16 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 	/// <summary>The models and materials read for the map being built, kept until it uses them: the mount only caches weakly.</summary>
 	readonly List<object> _prefetched = [];
 
-	protected override void OnSceneUnloaded() => _models.Clear();
+	protected override void OnSceneUnloaded() => Release();
 
-	protected override void OnShutdown() => _models.Clear();
+	protected override void OnShutdown() => Release();
+
+	/// <summary>Lets go of what was kept for the scene.</summary>
+	void Release()
+	{
+		_models.Clear();
+		_probeTextures.Clear();
+	}
 
 	/// <summary>Drops the name indexes, which refer to the mount (it's shutting down).</summary>
 	internal static void ReleaseIndexes() => ResourceIndex.Clear();
@@ -154,13 +161,13 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 	void BuildPrefetched( IMapSource map, HashSet<ulong> modelGuids, HashSet<ulong> materialGuids, System.Diagnostics.Stopwatch timer, double readSeconds )
 	{
 		// A batch at a time, each built before the next is read, so the CPU never holds the whole map's textures.
-		foreach ( var batch in materialGuids.Chunk( PrefetchBatch ) )
+		foreach ( var batch in Host.InPakOrder( materialGuids ).Chunk( PrefetchBatch ) )
 		{
 			Host.Prefetch( [], batch );
 			foreach ( var guid in batch )
 				_prefetched.Add( Host.GetMaterial( guid ) );
 		}
-		foreach ( var batch in modelGuids.Where( g => g != 0 ).Chunk( PrefetchBatch ) )
+		foreach ( var batch in Host.InPakOrder( modelGuids.Where( g => g != 0 ) ).Chunk( PrefetchBatch ) )
 		{
 			Host.Prefetch( batch, [] );
 			foreach ( var guid in batch )

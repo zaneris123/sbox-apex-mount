@@ -56,7 +56,7 @@ were tested, and there will be rough edges.
 - **Unlit effects** (glows, light shafts, particles, holograms) aren't drawn.
 - **Faded world overlays**: decals and blend layers that fade by vertex alpha (drips, worn ground patches, bolt
   decals) are drawn faded by it, as blended surfaces; the vertex colour's RGB isn't used. Glass, signs and painted
-  decals are drawn as they are. `MapLoader.DrawFadedOverlays` leaves the faded ones out.
+  decals are drawn as they are.
 - Foliage colour and some lighting differ from the game.
 
 ## Installing for development
