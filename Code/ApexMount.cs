@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using ApexMount.Formats;
+using ApexMount.Oodle;
 
 namespace ApexMount;
 
@@ -476,7 +477,10 @@ public sealed class GameMount : BaseGameMount
 		{
 			IModelSource source;
 			if ( !_preparedModels.TryRemove( asset.Guid, out source ) )
+			{
 				using ( LoadStats.Measure( "model decode" ) ) source = ModelSource.Open( this, pak, asset );
+				_buildingMaterials = BuildMaterials( source.MaterialGuids );
+			}
 			using ( LoadStats.Measure( "model build (incl. materials)" ) ) return ModelLoader.Create( source, path, GetMaterial );
 		}
 		catch ( Exception e ) when ( e is NotSupportedException or InvalidDataException or IOException )
@@ -484,6 +488,31 @@ public sealed class GameMount : BaseGameMount
 			Log.Warning( $"{path}: {e.Message} Using a placeholder." );
 			return ModelLoader.CreateFallback( path, null );
 		}
+		finally
+		{
+			_buildingMaterials = null;
+		}
+	}
+
+	/// <summary>Holds the materials of the model being built until it holds them itself: <see cref="_materials"/> is weak.</summary>
+	Material[] _buildingMaterials;
+
+	/// <summary>
+	/// A model's materials, their textures read in parallel: a character or gun with many skins has a couple of hundred,
+	/// which take seconds one after another. A few at a time, so only one batch's mips are in memory at once.
+	/// </summary>
+	Material[] BuildMaterials( IReadOnlyList<ulong> guids )
+	{
+		const int Batch = 16;
+		var distinct = guids.Where( g => g != 0 ).Distinct().ToArray();
+		var built = new List<Material>( distinct.Length );
+		foreach ( var batch in distinct.Chunk( Batch ) )
+		{
+			Prefetch( [], batch );
+			foreach ( var guid in batch )
+				built.Add( GetMaterial( guid ) );
+		}
+		return built.ToArray();
 	}
 
 	/// <summary>
@@ -572,6 +601,8 @@ public sealed class GameMount : BaseGameMount
 		_preparedModels.Clear();
 		_preparedMaterials.Clear();
 		_preparedTextures.Clear();
+		OodleDecoder.ReleaseIdle();
+		OodleBlockReader.ReleaseSpare();
 		_models.Prune();
 		_materials.Prune();
 		_textures.Prune();
@@ -795,21 +826,19 @@ public sealed class GameMount : BaseGameMount
 			}
 		}
 
-		Func<long, int, byte[]> Open( BaseFileSystem fileSystem, string path )
+		ReadBytes Open( BaseFileSystem fileSystem, string path )
 		{
 			var stream = fileSystem.OpenRead( path );
 			var gate = new object();
 			lock ( _streams )
 				_streams.Add( (stream, gate) );
-			return ( position, count ) =>
+			return ( position, destination ) =>
 			{
-				var buffer = new byte[count];
 				lock ( gate )
 				{
 					stream.Position = position;
-					stream.ReadExactly( buffer );
+					stream.ReadExactly( destination );
 				}
-				return buffer;
 			};
 		}
 

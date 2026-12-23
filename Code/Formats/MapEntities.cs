@@ -280,10 +280,8 @@ public sealed class MapEntities
 		if ( f.CompressedSize == 0 )
 			return f.Pak.Read( f.Data, f.Size );
 		var raw = f.Pak.Read( f.Data, f.CompressedSize );
-		var memory = OodleDecoder.Decompress( raw, 0, 0, raw.Length, f.Size );
-		if ( memory.Length == f.Size ) return memory;
 		var result = new byte[f.Size];
-		Array.Copy( memory, result, f.Size );
+		OodleDecoder.Decompress( ( position, destination ) => raw.AsSpan( (int)position, destination.Length ).CopyTo( destination ), 0, raw.Length, result );
 		return result;
 	}
 

@@ -274,9 +274,17 @@ public sealed class TextureAsset
 	/// <summary>Reads one layer of one permanent mip, without padding.</summary>
 	public byte[] ReadPermanentMip( int level, int layer = 0 )
 	{
+		var data = new byte[_mips[level].Size];
+		ReadPermanentMip( level, layer, data );
+		return data;
+	}
+
+	/// <summary>As above, filling <paramref name="destination"/> (the mip's size).</summary>
+	public void ReadPermanentMip( int level, int layer, Span<byte> destination )
+	{
 		if ( !IsKnownFormat ) throw new NotSupportedException( $"Unknown texture format {FormatIndex}." );
 		var offset = GetPermanentMipOffset( level, layer );
-		return _pak.Read( Asset.Data with { Offset = Asset.Data.Offset + offset }, _mips[level].Size );
+		_pak.Read( Asset.Data with { Offset = Asset.Data.Offset + offset }, destination );
 	}
 
 	/// <summary>

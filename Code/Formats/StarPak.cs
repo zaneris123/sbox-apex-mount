@@ -178,6 +178,15 @@ public sealed partial class StarPak : IDisposable
 	{
 		if ( decompressedSize < 0 || decompressedSize > Array.MaxLength )
 			throw new NotSupportedException( $"{Path}: segment too large ({decompressedSize} bytes)." );
+		var data = new byte[decompressedSize];
+		ReadSegment( position, data, storedSize, out bytesUsed );
+		return data;
+	}
+
+	/// <summary>As above, filling <paramref name="destination"/> (the segment's whole decompressed size).</summary>
+	public void ReadSegment( long position, Span<byte> destination, long storedSize, out long bytesUsed )
+	{
+		var decompressedSize = (long)destination.Length;
 
 		// The largest the data can be is the stored size, else the raw size, else (for Oodle) a little over it.
 		var limit = storedSize > 0 ? storedSize : decompressedSize + decompressedSize / 64 + 0x1000;
@@ -189,13 +198,13 @@ public sealed partial class StarPak : IDisposable
 
 		if ( compressedLength > 0 )
 		{
-			var compressed = new byte[compressedLength];
-			ReadAt( position, compressed );
 			try
 			{
-				var memory = DecompressStream( compressed, decompressedSize );
+				// OodleDecoder.BlockSize (16 MiB windows, for rpaks) only matters past 16 MiB. The largest streamed texture mip
+				// in the shipped files is 4096x4096 at one byte per pixel, exactly 16 MiB, so it does not come into play.
+				OodleDecoder.Decompress( ReadAt, position, (int)compressedLength, destination );
 				bytesUsed = compressedLength;
-				return memory;
+				return;
 			}
 			catch ( Exception e ) when ( rawFits && e is not NotSupportedException )
 			{
@@ -207,19 +216,7 @@ public sealed partial class StarPak : IDisposable
 			throw new InvalidDataException( $"{Path}: segment at {position:X} is neither a valid Oodle stream of {decompressedSize} bytes nor raw data." );
 
 		bytesUsed = decompressedSize;
-		return ReadRaw( position, (int)decompressedSize );
-	}
-
-	private static byte[] DecompressStream( byte[] compressed, long decompressedSize )
-	{
-		// OodleDecoder.BlockSize (16 MiB windows, for rpaks) only matters past 16 MiB. The largest streamed texture mip
-		// in the shipped files is 4096x4096 at one byte per pixel, exactly 16 MiB, so it does not come into play.
-		var memory = OodleDecoder.Decompress( compressed, 0, 0, compressed.Length, decompressedSize );
-		if ( memory.Length == decompressedSize )
-			return memory;
-		var data = new byte[decompressedSize];
-		Array.Copy( memory, data, decompressedSize );
-		return data;
+		ReadAt( position, destination );
 	}
 
 	/// <summary>

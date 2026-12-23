@@ -218,12 +218,14 @@ public struct ApexModel : ISurface
 		Output( Read( i ), o );
 	}
 
-	// The game's sky term: a dominant sky direction whose length is how much sky is seen
+	// The game's sky term: a dominant sky direction whose length is how much sky is seen. Its shaders have two, picked at run
+	// time: this one is the closer to the sky that rays from Thunderdome's probes reach, the other (Titanfall 2's) being darker.
 	float SkyVisibility( float3 normal, float3 direction )
 	{
 		float strength2 = dot( direction, direction );
-		float facing = dot( normal, direction );
-		return saturate( ( max( strength2, facing ) + facing ) * sqrt( strength2 ) * 0.5 );
+		float facing = dot( normal, direction ) * rsqrt( max( strength2, 1e-8 ) );
+		float side = 0.5 - ( 0.5 - facing * facing * ( 1.0 - strength2 ) - strength2 ) * max( strength2, 0.88992 );
+		return saturate( ( max( strength2, max( facing, side ) ) + facing ) * strength2 * ( 1.0 - 0.5 * strength2 ) );
 	}
 
 	// One world light reaching a point, diffuse: the world and model shaders' HardwareLight evaluation. Its falloff is its
@@ -329,7 +331,8 @@ public struct ApexModel : ISurface
 		float3 color = light.Color( o );
 		if ( fog )
 			color = Fog::Apply( i.Position, i.ScreenPosition.xy, color );
-		return float4( Translucent ? color * o.Opacity : color, o.Opacity );
+		// Solid unless blended or cut out: some opaque materials have an opacity mask they don't use
+		return float4( Translucent ? color * o.Opacity : color, Translucent || AlphaTest ? o.Opacity : 1.0 );
 #else
 		return 0;
 #endif

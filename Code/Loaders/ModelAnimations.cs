@@ -42,6 +42,13 @@ internal static class ModelAnimations
 	/// </summary>
 	public static int MaxFrames { get; set; } = 0;
 
+	/// <summary>
+	/// Also adds the other entries of blend grids (a run's strafe directions, an aim grid's up and down poses) as animations
+	/// named <c>&lt;sequence&gt;_blend&lt;index&gt;</c>, the index being the entry's place in the grid
+	/// (<c>row * columns + column</c>). The sequence's own name plays the entry at parameter values 0 (<see cref="DefaultEntry"/>).
+	/// </summary>
+	public static bool BlendEntries { get; set; } = true;
+
 	/// <summary>Counts over every model built since the mount started, for the log.</summary>
 	static int _models, _sequences, _failed, _frames;
 	public static string LastReport => $"{_sequences} animations on {_models} models ({_frames} frames, {_failed} sequences failed)";
@@ -88,6 +95,7 @@ internal static class ModelAnimations
 		// The sequence descriptions are read first (track data stays unread until decoded), so that delta sequences can find
 		// the animation they were subtracted from (see AnimSequenceFormat, "Delta sequences") among their siblings.
 		var results = new ModelAnimationData[jobs.Count];
+		var blends = new List<ModelAnimationData>[jobs.Count];
 		var failures = new string[jobs.Count];
 		var sequences = new AnimSequence[jobs.Count];
 		Sandbox.Utility.Parallel.For( 0, jobs.Count, i =>
@@ -111,7 +119,15 @@ internal static class ModelAnimations
 			if ( sequences[i] is null ) return;
 			try
 			{
-				results[i] = Decode( sequences[i], jobs[i].Guid, jobs[i].Skeleton, model.Bones, references[i] );
+				var seq = sequences[i];
+				var main = DefaultEntry( seq );
+				results[i] = Decode( seq, main, jobs[i].Guid, jobs[i].Skeleton, model.Bones, references[i] );
+				if ( !BlendEntries || seq.Anims.Length < 2 ) return;
+				// Entries often repeat one animation (a jump that looks the same in every direction): each is added once.
+				var added = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { seq.Anims[main].Name };
+				for ( var e = 0; e < seq.Anims.Length; e++ )
+					if ( added.Add( seq.Anims[e].Name ) )
+						(blends[i] ??= new()).Add( Decode( seq, e, jobs[i].Guid, jobs[i].Skeleton, model.Bones, references[i] ) with { Name = $"{results[i].Name}_blend{e}" } );
 			}
 			catch ( Exception e )
 			{
@@ -124,7 +140,7 @@ internal static class ModelAnimations
 		var list = new List<ModelAnimationData>( results.Length );
 		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var frames = 0;
-		foreach ( var anim in results )
+		foreach ( var anim in results.Concat( blends.Where( b => b != null ).SelectMany( b => b ) ) )
 		{
 			if ( anim is null ) continue;
 			var name = anim.Name;
@@ -164,16 +180,30 @@ internal static class ModelAnimations
 		return seq;
 	}
 
-	static ModelAnimationData Decode( AnimSequence seq, ulong guid, ModelAsset.Bone[] skeleton, ModelAsset.Bone[] target, DeltaReferences references )
+	/// <summary>
+	/// The blend grid entry nearest parameter values 0, which the game shows with every parameter at rest: straight ahead for
+	/// a run whose columns go from -90 to 90 degrees, hip fire and standing for a viewmodel whose parameters go from 0 to 1.
+	/// </summary>
+	static int DefaultEntry( AnimSequence seq )
 	{
-		// Blend grids: the first animation only, for now. It is the entry at pose parameter values 0 (for viewmodels: hip
-		// fire, standing), which is what the game shows by default.
-		var anim = seq.Anims[0];
+		static int Rest( float start, float end, int count ) =>
+			count < 2 || !(Math.Abs( end - start ) > 1e-6f) ? 0 : (int)Math.Round( Math.Clamp( -start / (end - start), 0f, 1f ) * (count - 1) );
+		var column = Rest( seq.BlendStart.X, seq.BlendEnd.X, seq.BlendGrid.X );
+		var row = Rest( seq.BlendStart.Y, seq.BlendEnd.Y, seq.BlendGrid.Y );
+		var index = row * seq.BlendGrid.X + column;
+		return index < seq.Anims.Length ? index : 0;
+	}
+
+	static ModelAnimationData Decode( AnimSequence seq, int entry, ulong guid, ModelAsset.Bone[] skeleton, ModelAsset.Bone[] target, DeltaReferences references )
+	{
+		var anim = seq.Anims[entry];
 		using ( LoadStats.Measure( "anim data read" ) )
 			anim.LoadData();
 		// A delta is composed onto frame 0 of the animation it was subtracted from, giving the animation as authored, which
 		// plays on its own. Deltas whose reference isn't found stay deltas.
-		var reference = anim.IsDelta ? references?.BasePose( anim ) : null;
+		// A grid entry that doesn't name its reference takes the default entry's, so that a grid shares one base.
+		var source = references is null || references.NamesReference( anim ) ? anim : seq.Anims[DefaultEntry( seq )];
+		var reference = anim.IsDelta ? references?.BasePose( source ) ?? references?.BasePose( anim ) : null;
 		var delta = anim.IsDelta && reference is null;
 		AnimBoneTransform Compose( AnimBoneTransform t, int j ) => reference is null ? t : DeltaReferences.Compose( reference[j], t );
 		var fps = float.IsFinite( anim.Fps ) && anim.Fps > 0 ? anim.Fps : 30f;
@@ -295,6 +325,12 @@ internal static class ModelAnimations
 					|| IsWhole( a.Name ) == IsWhole( have.Name ) && a.FrameCount > have.FrameCount )
 					_plain[key] = a;
 			}
+		}
+
+		/// <summary>True when the delta's name says which animation was subtracted (and the skeleton has it).</summary>
+		public bool NamesReference( AnimDesc delta )
+		{
+			lock ( this ) return Named( delta.Name ) is not null;
 		}
 
 		/// <summary>The reference pose (frame 0 of the reference, in skeleton order) for a delta animation, or null.</summary>

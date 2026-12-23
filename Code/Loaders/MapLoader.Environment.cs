@@ -461,8 +461,9 @@ partial class MapLoader
 	static float SkyVisibility( Vector3 normal, Vector3 direction )
 	{
 		var strength2 = direction.LengthSquared;
-		var facing = Vector3.Dot( normal, direction );
-		return Math.Clamp( (MathF.Max( strength2, facing ) + facing) * MathF.Sqrt( strength2 ) * 0.5f, 0, 1 );
+		var facing = Vector3.Dot( normal, direction ) / MathF.Sqrt( MathF.Max( strength2, 1e-8f ) );
+		var side = 0.5f - (0.5f - facing * facing * (1 - strength2) - strength2) * MathF.Max( strength2, 0.88992f );
+		return Math.Clamp( (MathF.Max( strength2, MathF.Max( facing, side ) ) + facing) * strength2 * (1 - 0.5f * strength2), 0, 1 );
 	}
 
 	/// <summary>
@@ -713,11 +714,14 @@ partial class MapLoader
 		tonemapping.CurveMaterial = grading;
 		// The limits are for the game's light, which LightScale scales down: with it divided out, exposed colors are the game's.
 		tonemapping.AutoExposureEnabled = true;
-		tonemapping.MinimumExposure = (exposure is null ? 1 : EntityNumber( exposure, "auto_min", 1 )) / LightScale;
-		tonemapping.MaximumExposure = MathF.Max( tonemapping.MinimumExposure, (exposure is null ? 1 : EntityNumber( exposure, "auto_max", 1 )) / LightScale );
+		// The game compensates, then limits; the engine limits, then compensates. So its limits have the compensation taken out.
+		var compensation = exposure is null ? 0 : EntityStops( exposure, "auto_compensation" );
+		var limitScale = MathF.Pow( 2, -compensation ) / LightScale;
+		tonemapping.MinimumExposure = (exposure is null ? 1 : EntityNumber( exposure, "auto_min", 1 )) * limitScale;
+		tonemapping.MaximumExposure = MathF.Max( tonemapping.MinimumExposure, (exposure is null ? 1 : EntityNumber( exposure, "auto_max", 1 )) * limitScale );
 		if ( exposure is not null )
 		{
-			tonemapping.ExposureCompensation = EntityStops( exposure, "auto_compensation" );
+			tonemapping.ExposureCompensation = compensation;
 			tonemapping.Rate = EntityNumber( exposure, "auto_speed", 1 );
 		}
 		go.Enabled = true;

@@ -38,29 +38,18 @@ internal sealed class TextureLoader( string pakName, ulong guid ) : ResourceLoad
 		_ => (ImageFormat.None, 0, 0),
 	};
 
-	/// <summary>Bytes in one mip of a texture this size.</summary>
-	internal static int MipSize( int width, int height, int mip, int blockBytes, int blockSize )
-	{
-		var w = Math.Max( 1, width >> mip );
-		var h = Math.Max( 1, height >> mip );
-		var blocksWide = (w + blockSize - 1) / blockSize;
-		var blocksHigh = (h + blockSize - 1) / blockSize;
-		return checked(blocksWide * blocksHigh * blockBytes);
-	}
-
 	internal static Texture Create( ITextureSource source, string name )
 	{
-		var (format, blockBytes, blockSize) = GetFormat( source.Format );
+		var format = GetFormat( source.Format ).Format;
 		if ( format == ImageFormat.None )
 		{
 			Log.Warning( $"{name}: texture format {source.Format} is not supported." );
 			return null;
 		}
 
-		// StreamedMipCount is how many of the largest mips could not be loaded (see TextureSource.Open).
+		// StreamedMipCount is how many of the largest mips aren't installed (see TextureSource.Open).
 		var first = Math.Max( 0, source.StreamedMipCount );
-		var mips = source.PermanentMips;
-		if ( mips is null || mips.Count == 0 )
+		if ( source.MipCount == 0 )
 		{
 			Log.Warning( $"{name}: texture has no permanent mips." );
 			return null;
@@ -71,32 +60,20 @@ internal sealed class TextureLoader( string pakName, ulong guid ) : ResourceLoad
 		if ( width > short.MaxValue || height > short.MaxValue )
 			throw new InvalidDataException( $"{name}: {width}x{height} exceeds the texture builder's limits." );
 
-		// s&box takes the mip chain smallest first (as the Titanfall 2 and VTF loaders upload it), so the
-		// largest-first permanent mips are written in reverse.
-		var count = mips.Count;
-		var total = 0;
-		for ( var mip = 0; mip < count; mip++ )
-			total = checked(total + MipSize( width, height, mip, blockBytes, blockSize ));
-
-		var data = new byte[total];
-		var offset = 0;
-		for ( var mip = count - 1; mip >= 0; mip-- )
-		{
-			var size = MipSize( width, height, mip, blockBytes, blockSize );
-			var bytes = mips[mip];
-			if ( bytes is null || bytes.Length < size )
-				throw new InvalidDataException( $"{name}: mip {mip + first} has {bytes?.Length ?? 0} bytes, expected {size}." );
-			bytes.AsSpan( 0, size ).CopyTo( data.AsSpan( offset, size ) );
-			offset += size;
-		}
-
 		return new Texture2DBuilder()
 			.WithName( name )
 			.WithFormat( format )
 			.WithSize( width, height )
-			.WithData( data )
-			.WithMips( count )
+			.WithMipSource( source.MipCount, ReadMips )
 			.WithStaticUsage()
 			.Finish();
+
+		// Called when the engine wants these mips, on any thread: the small ones at first, larger ones once something close
+		// to the camera uses the texture.
+		void ReadMips( TextureMipRequest request )
+		{
+			foreach ( var mip in request.Mips )
+				source.ReadMip( mip.Level, mip.Data );
+		}
 	}
 }

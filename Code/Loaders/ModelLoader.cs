@@ -18,8 +18,8 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 	/// </summary>
 	/// <param name="getMaterial">The material for a "matl" GUID (null or an error material when it can't be loaded).</param>
 	/// <summary>
-	/// Whether static props get a collision mesh made from their LOD 0 triangles (so a map's props are solid). Turn off to
-	/// build render-only models, which saves memory when nothing needs to collide with them.
+	/// Whether static props get Apex's collision shape (so a map's props are solid). Turn off to build render-only models,
+	/// which saves memory when nothing needs to collide with them.
 	/// </summary>
 	public static bool PropCollision { get; set; } = true;
 
@@ -44,12 +44,6 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 		var meshes = source.Meshes.Where( m => m.Lod < lodCount && m.Positions is { Length: > 0 } && m.Indices is { Length: >= 3 } ).ToArray();
 		var viewBounds = source.Bounds ?? ComputeBounds( meshes.Where( m => m.Lod == 0 ) );
 
-		// Static props (no skeleton beyond a root, no animations) collide with their LOD 0 triangles. Apex keeps their real
-		// collision in a BVH this mount doesn't read yet; the render mesh stands in so maps' props can be walked on.
-		var collide = PropCollision && source.Bones.Count <= 1 && source.Animations is not { Count: > 0 };
-		List<Vector3> collisionPositions = collide ? [] : null;
-		List<int> collisionIndices = collide ? [] : null;
-
 		foreach ( var data in meshes )
 		{
 			var vertices = CreateVertices( data, boneCount );
@@ -66,16 +60,7 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 				(indices[i + 1], indices[i + 2]) = (indices[i + 2], indices[i + 1]);
 
 			if ( data.Lod == 0 )
-			{
 				builder.AddTraceMesh( data.Positions.AsSpan(), indices.AsSpan() );
-				if ( collide )
-				{
-					var start = collisionPositions.Count;
-					collisionPositions.AddRange( data.Positions );
-					foreach ( var index in indices )
-						collisionIndices.Add( start + index );
-				}
-			}
 
 			var mesh = new Mesh( materials.Get( data.MaterialIndex ) );
 			mesh.CreateVertexBuffer<SkinnedVertex>( vertices.Length, vertices.AsSpan() );
@@ -101,8 +86,10 @@ internal sealed class ModelLoader( string pakName, RPak.Asset asset ) : Resource
 			using ( LoadStats.Measure( "model add animations" ) ) AddAnimations( builder, source, name );
 		}
 
-		if ( collide && collisionIndices.Count >= 3 )
-			builder.AddCollisionMesh( collisionPositions.ToArray().AsSpan(), collisionIndices.ToArray().AsSpan() );
+		// Static props only (no skeleton beyond a root, no animations). s&box copies a collision mesh for every collider, so
+		// Apex's simple movement shape matters on a map with 250,000 props; the trace mesh above has the exact surface.
+		if ( PropCollision && source.Collision is { } collision && source.Bones.Count <= 1 && source.Animations is not { Count: > 0 } )
+			builder.AddCollisionMesh( ModelSource.Vec3( collision.Positions ).AsSpan(), collision.Indices.AsSpan() );
 
 		materials.AddGroups( builder );
 		builder.WithViewBounds( viewBounds );

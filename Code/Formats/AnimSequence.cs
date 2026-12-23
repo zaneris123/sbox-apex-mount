@@ -79,6 +79,10 @@ public sealed class AnimSequence
 	public (int X, int Y) BlendGrid { get; private init; }
 	/// <summary>Pose parameter indices driving the blend grid (-1 when unused).</summary>
 	public (int X, int Y) BlendParams { get; private init; }
+	/// <summary>Pose parameter values at the grid's first column and row.</summary>
+	public (float X, float Y) BlendStart { get; private init; }
+	/// <summary>Pose parameter values at the grid's last column and row.</summary>
+	public (float X, float Y) BlendEnd { get; private init; }
 	/// <summary>Per-bone weights for layered sequences (null when all bones weigh 1).</summary>
 	public float[] BoneWeights { get; private init; }
 	/// <summary>The blended animations; <c>Anims[0]</c> is the one played for a non-blended sequence.</summary>
@@ -236,6 +240,8 @@ public sealed class AnimSequence
 			BoundsMin = V3( 0x10 ),
 			BoundsMax = V3( 0x1C ),
 			BlendParams = ((short)AnimRead.U16( d, 0x2C ), (short)AnimRead.U16( d, 0x2E )),
+			BlendStart = (AnimRead.F32( d, 0x30 ), AnimRead.F32( d, 0x34 )),
+			BlendEnd = (AnimRead.F32( d, 0x38 ), AnimRead.F32( d, 0x3C )),
 			FadeIn = AnimRead.F32( d, 0x40 ),
 			FadeOut = AnimRead.F32( d, 0x44 ),
 			BlendGrid = (d[0x54], d[0x55]),

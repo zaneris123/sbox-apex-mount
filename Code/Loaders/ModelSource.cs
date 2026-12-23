@@ -39,6 +39,9 @@ public interface IModelSource
 	/// no alternative skins and <see cref="ModelMeshData.MaterialIndex"/> is used as is.
 	/// </summary>
 	IReadOnlyList<ModelSkin> Skins { get; }
+
+	/// <summary>The shape players collide with, or null when they pass through the model.</summary>
+	ModelCollision Collision { get; }
 }
 
 /// <summary>
@@ -134,7 +137,21 @@ internal static class ModelSource
 		IReadOnlyList<ModelAnimationData> animations;
 		using ( LoadStats.Measure( "model animations" ) ) animations = ModelAnimations.Read( mount, pak, m );
 
-		return new Adapter( m.Name, bones, m.BodyParts.Select( p => p.Name ).ToArray(), meshes, materials, switches, null, animations, skins );
+		return new Adapter( m.Name, bones, m.BodyParts.Select( p => p.Name ).ToArray(), meshes, materials, switches, null, animations, skins, ReadCollision( m ) );
+	}
+
+	/// <summary>The model's collision; without it when it can't be read, as the model is still worth having.</summary>
+	static ModelCollision ReadCollision( ModelAsset m )
+	{
+		try
+		{
+			return ModelCollision.Read( m );
+		}
+		catch ( InvalidDataException e )
+		{
+			Log.Warning( $"{m.Name}: no collision: {e.Message}" );
+			return null;
+		}
 	}
 
 	/// <summary>
@@ -240,7 +257,7 @@ internal static class ModelSource
 		return result;
 	}
 
-	static Vector3[] Vec3( float[] f )
+	internal static Vector3[] Vec3( float[] f )
 	{
 		if ( f is null ) return null;
 		var r = new Vector3[f.Length / 3];
@@ -286,5 +303,6 @@ internal static class ModelSource
 	/// <summary>A plain <see cref="IModelSource"/> for adapting whatever ModelAsset and ModelMesh return.</summary>
 	public sealed record Adapter( string Name, IReadOnlyList<ModelBone> Bones, IReadOnlyList<string> BodyParts,
 		IReadOnlyList<ModelMeshData> Meshes, IReadOnlyList<ulong> MaterialGuids, IReadOnlyList<float> LodSwitchPoints,
-		BBox? Bounds, IReadOnlyList<ModelAnimationData> Animations = null, IReadOnlyList<ModelSkin> Skins = null ) : IModelSource;
+		BBox? Bounds, IReadOnlyList<ModelAnimationData> Animations = null, IReadOnlyList<ModelSkin> Skins = null,
+		ModelCollision Collision = null ) : IModelSource;
 }

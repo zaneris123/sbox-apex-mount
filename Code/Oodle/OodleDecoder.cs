@@ -5,13 +5,18 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Numerics;
 
 namespace ApexMount.Oodle;
 
+/// <summary>Reads a file's bytes at a position, filling the destination.</summary>
+public delegate void ReadBytes( long position, Span<byte> destination );
+
 /// <summary>
 /// Decompresses an Oodle Leviathan stream. All buffers live in one array so that ooz's pointer arithmetic
-/// becomes index arithmetic: the output (with any prefix the caller wants kept in front), then scratch, then the input.
+/// becomes index arithmetic: the output, then scratch, then the input. A decoder is reused, buffers and all, once it's done:
+/// a map decompresses gigabytes of textures, and new buffers for each kept the process's memory far above what's in use.
 /// </summary>
 public sealed partial class OodleDecoder
 {
@@ -25,40 +30,58 @@ public sealed partial class OodleDecoder
 	/// <summary>Size of the independently compressed blocks the stream is made of, or 0 for one continuous stream.</summary>
 	public static int BlockSize = 0x1000000;
 
-	private readonly byte[] m;
-	private readonly int scratchBase, scratchEnd;
+	private byte[] m = [];
+	private int scratchBase, scratchEnd;
 	private readonly int[] offsStream = new int[0x20000];
 	private readonly int[] lenStream = new int[0x20000];
 
-	private OodleDecoder( byte[] memory, int scratchBase )
+	private static readonly ConcurrentBag<OodleDecoder> Idle = [];
+
+	private OodleDecoder()
 	{
-		m = memory;
-		this.scratchBase = scratchBase;
-		scratchEnd = scratchBase + ScratchSize;
 	}
 
+	/// <summary>Frees the buffers kept for reuse. Call when a big load is done; decoders in use aren't affected.</summary>
+	public static void ReleaseIdle() => Idle.Clear();
+
 	/// <summary>
-	/// Decompresses <paramref name="srcLength"/> bytes of <paramref name="source"/> starting at <paramref name="srcOffset"/>.
-	/// The result holds the first <paramref name="prefixLength"/> bytes of <paramref name="source"/> unchanged, then the
-	/// <paramref name="dstLength"/> decompressed bytes, then some padding.
+	/// Decompresses the <paramref name="srcLength"/> bytes <paramref name="read"/> gives at <paramref name="srcPosition"/>,
+	/// filling <paramref name="destination"/>. Thread-safe.
 	/// </summary>
-	public static byte[] Decompress( byte[] source, int prefixLength, int srcOffset, int srcLength, long dstLength )
+	public static void Decompress( ReadBytes read, long srcPosition, int srcLength, Span<byte> destination )
 	{
-		if ( dstLength < 0 || prefixLength + dstLength + Pad + ScratchSize + Pad + srcLength + Pad > Array.MaxLength )
-			throw new NotSupportedException( $"Oodle stream too large ({dstLength} bytes)." );
+		if ( (long)destination.Length + Pad + ScratchSize + Pad + srcLength + Pad + 32 > Array.MaxLength )
+			throw new NotSupportedException( $"Oodle stream too large ({destination.Length} bytes)." );
 
-		var dstBase = prefixLength;
-		var scratchBase = Align16( dstBase + (int)dstLength + Pad );
-		var srcBase = Align16( scratchBase + ScratchSize + Pad );
-		var memory = new byte[srcBase + srcLength + Pad];
-		Array.Copy( source, 0, memory, 0, prefixLength );
-		Array.Copy( source, srcOffset, memory, srcBase, srcLength );
+		if ( !Idle.TryTake( out var decoder ) )
+			decoder = new OodleDecoder();
+		try
+		{
+			decoder.Run( read, srcPosition, srcLength, destination );
+		}
+		finally
+		{
+			Idle.Add( decoder );
+		}
+	}
 
-		var decoder = new OodleDecoder( memory, scratchBase );
-		var written = decoder.DecompressAll( srcBase, srcLength, dstBase, (int)dstLength );
+	private void Run( ReadBytes read, long srcPosition, int srcLength, Span<byte> destination )
+	{
+		var dstLength = destination.Length;
+		scratchBase = Align16( dstLength + Pad );
+		scratchEnd = scratchBase + ScratchSize;
+		var srcBase = Align16( scratchEnd + Pad );
+		var length = srcBase + srcLength + Pad;
+		if ( m.Length < length )
+			m = new byte[length];
+		// The decoder may look a little past the input's end, which has to read as zeros whatever was decoded here before.
+		m.AsSpan( srcBase + srcLength, Pad ).Clear();
+		read( srcPosition, m.AsSpan( srcBase, srcLength ) );
+
+		var written = DecompressAll( srcBase, srcLength, 0, dstLength );
 		if ( written != dstLength )
 			throw new InvalidOperationException( $"Oodle: decompressed {written} of {dstLength} bytes." );
-		return memory;
+		m.AsSpan( 0, dstLength ).CopyTo( destination );
 	}
 
 	private static int Align16( int x ) => (x + 15) & ~15;

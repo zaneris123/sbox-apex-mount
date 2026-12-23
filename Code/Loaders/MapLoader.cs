@@ -59,11 +59,17 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 	/// <summary>Light colours carry a 0-255 brightness; this maps them onto s&amp;box intensities (as RespawnMapLoader).</summary>
 	const float LightScale = 0.5f;
 
+	/// <summary>How many models or materials are read at a time: enough to keep every core busy.</summary>
+	const int PrefetchBatch = 64;
+
 	/// <summary>Spawn point classnames, the first being preferred.</summary>
 	static readonly string[] SpawnClasses = ["info_spawnpoint_human_start", "info_spawnpoint_human", "info_player_start"];
 
 	/// <summary>The models this scene built, kept alive while it's loaded (the serialized scene finds them by name).</summary>
 	readonly List<Model> _models = [];
+
+	/// <summary>The models and materials read for the map being built, kept until it uses them: the mount only caches weakly.</summary>
+	readonly List<object> _prefetched = [];
 
 	protected override void OnSceneUnloaded() => _models.Clear();
 
@@ -124,7 +130,7 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		var map = MapSource.Open( Host, pak, asset );
 		var readSeconds = timer.Elapsed.TotalSeconds;
 
-		// Decode every model and pack every material this map uses in parallel first, so the build below only creates GPU
+		// Decode the models and read the materials this map uses in parallel, so the build only creates GPU
 		// resources (one at a time on this thread). Prop models are by GUID or name; entity models by name.
 		var modelGuids = new HashSet<ulong>();
 		foreach ( var prop in map.StaticProps ?? [] )
@@ -141,12 +147,25 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		{
 			// Whatever the prefetch read but the build didn't place is only CPU data now: let it go.
 			Host.DropPrepared();
+			_prefetched.Clear();
 		}
 	}
 
 	void BuildPrefetched( IMapSource map, HashSet<ulong> modelGuids, HashSet<ulong> materialGuids, System.Diagnostics.Stopwatch timer, double readSeconds )
 	{
-		Host.Prefetch( modelGuids, materialGuids );
+		// A batch at a time, each built before the next is read, so the CPU never holds the whole map's textures.
+		foreach ( var batch in materialGuids.Chunk( PrefetchBatch ) )
+		{
+			Host.Prefetch( [], batch );
+			foreach ( var guid in batch )
+				_prefetched.Add( Host.GetMaterial( guid ) );
+		}
+		foreach ( var batch in modelGuids.Where( g => g != 0 ).Chunk( PrefetchBatch ) )
+		{
+			Host.Prefetch( batch, [] );
+			foreach ( var guid in batch )
+				_prefetched.Add( Host.GetModel( guid ) );
+		}
 		var prefetchSeconds = timer.Elapsed.TotalSeconds - readSeconds;
 		readSeconds += prefetchSeconds;
 
@@ -481,7 +500,8 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 			if ( prop.Skin > 0 && prop.Skin < model.MaterialGroupCount )
 				renderer.MaterialGroup = model.GetMaterialGroupName( prop.Skin );
 			var t3 = System.Diagnostics.Stopwatch.GetTimestamp();
-			if ( prop.Solid )
+			// Plants, cables and decals are placed as solid too, but their models have nothing to collide with.
+			if ( prop.Solid && model.Physics is { Parts.Count: > 0 } )
 				go.AddComponent<ModelCollider>().Model = model;
 			var t4 = System.Diagnostics.Stopwatch.GetTimestamp();
 			tObject += t2 - t1;

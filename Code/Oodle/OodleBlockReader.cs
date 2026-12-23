@@ -11,16 +11,29 @@ namespace ApexMount.Oodle;
 /// </summary>
 public sealed class OodleBlockReader
 {
-	private readonly Func<long, int, byte[]> _read;
+	private readonly ReadBytes _read;
 	private readonly long _dstLength;
 	private readonly int _blockSize;
 	private readonly long[] _blockSrc;
 	private readonly long _srcEnd;
-	private readonly Dictionary<int, Lazy<byte[]>> _inFlight = new();
+	private readonly Dictionary<int, Block> _inFlight = new();
+
+	/// <summary>
+	/// A decompressed block. Once it has left the cache and nobody is copying from it, its buffer is used for the next one.
+	/// </summary>
+	private sealed class Block( OodleBlockReader reader, int index )
+	{
+		public readonly OodleBlockReader Reader = reader;
+		public readonly int Index = index;
+		public readonly Lazy<byte[]> Data = new( () => reader.DecompressBlock( index ) );
+		public int Users;
+		public bool Cached;
+	}
 
 	// Decompressed blocks of every open pak share one budget, most recently used first, instead of each pak keeping its
 	// own: a map load opens a dozen paks, and per-pak caches of 16 MiB blocks added up to gigabytes that stayed resident.
-	private static readonly LinkedList<(OodleBlockReader Reader, int Index, byte[] Data)> SharedCache = new();
+	private static readonly LinkedList<Block> SharedCache = new();
+	private static readonly Stack<byte[]> Spare = new();
 	private static long _cachedBytes;
 	/// <summary>The shared budget for decompressed blocks, in bytes (24 blocks of 16 MiB).</summary>
 	public static long CacheBudget { get; set; } = 24L * 0x1000000;
@@ -37,7 +50,8 @@ public sealed class OodleBlockReader
 				var next = node.Next;
 				if ( node.Value.Reader == this )
 				{
-					_cachedBytes -= node.Value.Data.Length;
+					_cachedBytes -= node.Value.Data.Value.Length;
+					node.Value.Cached = false;
 					SharedCache.Remove( node );
 				}
 				node = next;
@@ -45,12 +59,19 @@ public sealed class OodleBlockReader
 		}
 	}
 
+	/// <summary>Frees the block buffers kept for reuse. Call when a big load is done.</summary>
+	public static void ReleaseSpare()
+	{
+		lock ( SharedCache )
+			Spare.Clear();
+	}
+
 	public long Length => _dstLength;
 	public int BlockSize => _blockSize;
 	public int BlockCount => _blockSrc.Length;
 
-	/// <param name="read">Reads <c>count</c> bytes of the compressed file at an absolute position.</param>
-	public OodleBlockReader( Func<long, int, byte[]> read, long srcOffset, long srcLength, long dstLength, int blockSize = 0x1000000 )
+	/// <param name="read">Reads the compressed file at an absolute position.</param>
+	public OodleBlockReader( ReadBytes read, long srcOffset, long srcLength, long dstLength, int blockSize = 0x1000000 )
 	{
 		_read = read;
 		_dstLength = dstLength;
@@ -65,12 +86,13 @@ public sealed class OodleBlockReader
 		long dst = 0;
 		var uncompressed = false;
 		var useChecksums = false;
+		var hdr = new byte[6];
 		while ( dst < dstLength )
 		{
 			if ( dst % blockSize == 0 )
 				_blockSrc[dst / blockSize] = src;
 
-			var hdr = read( src, 6 );
+			read( src, hdr );
 			if ( (dst & 0x3FFFF) == 0 )
 			{
 				if ( (hdr[0] & 0xF) != 0xC )
@@ -78,7 +100,7 @@ public sealed class OodleBlockReader
 				uncompressed = ((hdr[0] >> 6) & 1) != 0;
 				useChecksums = (hdr[1] >> 7) != 0;
 				src += 2;
-				hdr = read( src, 6 );
+				read( src, hdr );
 			}
 
 			var blockLeft = blockSize - dst % blockSize;
@@ -105,12 +127,13 @@ public sealed class OodleBlockReader
 	}
 
 	/// <summary>
-	/// The decompressed bytes of one block. Threads asking for the same block share one decompression (a map load reads
-	/// one pak from many threads at once); the most recently used blocks of all paks stay cached, within CacheBudget.
+	/// One block, decompressed, to give back with <see cref="Release"/>. Threads asking for the same block share one
+	/// decompression (a map load reads one pak from many threads at once); the most recently used blocks of all paks stay
+	/// cached, within CacheBudget.
 	/// </summary>
-	public byte[] GetBlock( int index )
+	private Block Acquire( int index )
 	{
-		Lazy<byte[]> pending;
+		Block block;
 		lock ( SharedCache )
 		{
 			for ( var node = SharedCache.First; node != null; node = node.Next )
@@ -118,49 +141,74 @@ public sealed class OodleBlockReader
 				if ( node.Value.Reader != this || node.Value.Index != index ) continue;
 				SharedCache.Remove( node );
 				SharedCache.AddFirst( node );
-				return node.Value.Data;
+				node.Value.Users++;
+				return node.Value;
 			}
-			if ( !_inFlight.TryGetValue( index, out pending ) )
-				_inFlight[index] = pending = new Lazy<byte[]>( () => DecompressBlock( index ) );
+			if ( !_inFlight.TryGetValue( index, out block ) )
+				_inFlight[index] = block = new Block( this, index );
+			block.Users++;
 		}
 
-		byte[] data;
+		var read = false;
 		try
 		{
-			data = pending.Value;
+			_ = block.Data.Value;
+			read = true;
+			return block;
 		}
 		finally
 		{
 			lock ( SharedCache )
 			{
-				if ( _inFlight.TryGetValue( index, out var current ) && current == pending )
+				if ( _inFlight.TryGetValue( index, out var current ) && current == block )
 				{
 					_inFlight.Remove( index );
-					if ( pending.IsValueCreated )
+					if ( read )
 					{
-						SharedCache.AddFirst( (this, index, pending.Value) );
-						_cachedBytes += pending.Value.Length;
+						block.Cached = true;
+						SharedCache.AddFirst( block );
+						_cachedBytes += block.Data.Value.Length;
 						while ( _cachedBytes > CacheBudget && SharedCache.Count > 1 )
 						{
-							_cachedBytes -= SharedCache.Last.Value.Data.Length;
+							var last = SharedCache.Last.Value;
 							SharedCache.RemoveLast();
+							_cachedBytes -= last.Data.Value.Length;
+							last.Cached = false;
+							Recycle( last );
 						}
 					}
 				}
 			}
 		}
-		return data;
+	}
+
+	private static void Release( Block block )
+	{
+		lock ( SharedCache )
+		{
+			block.Users--;
+			Recycle( block );
+		}
+	}
+
+	/// <summary>Keeps a block's buffer for the next one if nothing uses it any more. Only whole blocks: they're all one size.</summary>
+	private static void Recycle( Block block )
+	{
+		if ( block.Users == 0 && !block.Cached && block.Data.Value.Length == 0x1000000 )
+			Spare.Push( block.Data.Value );
 	}
 
 	private byte[] DecompressBlock( int index )
 	{
 		var srcStart = _blockSrc[index];
 		var srcEnd = index + 1 < _blockSrc.Length ? _blockSrc[index + 1] : _srcEnd;
-		var dstLength = Math.Min( _blockSize, _dstLength - (long)index * _blockSize );
-		var compressed = _read( srcStart, (int)(srcEnd - srcStart) );
-		var memory = OodleDecoder.Decompress( compressed, 0, 0, compressed.Length, dstLength );
-		var data = new byte[dstLength];
-		Array.Copy( memory, 0, data, 0, dstLength );
+		var dstLength = (int)Math.Min( _blockSize, _dstLength - (long)index * _blockSize );
+		byte[] data = null;
+		if ( dstLength == 0x1000000 )
+			lock ( SharedCache )
+				Spare.TryPop( out data );
+		data ??= new byte[dstLength];
+		OodleDecoder.Decompress( _read, srcStart, (int)(srcEnd - srcStart), data );
 		return data;
 	}
 
@@ -171,9 +219,18 @@ public sealed class OodleBlockReader
 		{
 			var index = (int)(position / _blockSize);
 			var within = (int)(position % _blockSize);
-			var block = GetBlock( index );
-			var count = Math.Min( destination.Length, block.Length - within );
-			block.AsSpan( within, count ).CopyTo( destination );
+			var block = Acquire( index );
+			int count;
+			try
+			{
+				var data = block.Data.Value;
+				count = Math.Min( destination.Length, data.Length - within );
+				data.AsSpan( within, count ).CopyTo( destination );
+			}
+			finally
+			{
+				Release( block );
+			}
 			destination = destination[count..];
 			position += count;
 		}

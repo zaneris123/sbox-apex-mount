@@ -143,7 +143,7 @@ public sealed partial class RPak
 	/// Opens another pak file of the same folder by name and gives its reader. Needed for a patch pak, which is rebuilt
 	/// from the older paks it patches.
 	/// </param>
-	public RPak( string fileName, Func<long, int, byte[]> readFile, Func<string, Func<long, int, byte[]>> openFile = null )
+	public RPak( string fileName, ReadBytes readFile, Func<string, ReadBytes> openFile = null )
 	{
 		FileName = fileName;
 		Name = BaseName( fileName );
@@ -271,11 +271,17 @@ public sealed partial class RPak
 	public byte[] ReadAt( long position, int length )
 	{
 		var result = new byte[length];
-		var span = result.AsSpan();
-		if ( Patch is null || position + length <= _pageAreaStart )
+		ReadAt( position, result );
+		return result;
+	}
+
+	/// <summary>As above, filling <paramref name="span"/>.</summary>
+	public void ReadAt( long position, Span<byte> span )
+	{
+		if ( Patch is null || position + span.Length <= _pageAreaStart )
 		{
 			_data.Read( position, span );
-			return result;
+			return;
 		}
 		if ( position < _pageAreaStart )
 		{
@@ -285,7 +291,6 @@ public sealed partial class RPak
 			position += n;
 		}
 		Patch.Read( position - _pageAreaStart, span );
-		return result;
 	}
 
 	/// <summary>One pak file's decompressed data: its header, then Oodle blocks (or the raw file).</summary>
@@ -295,12 +300,13 @@ public sealed partial class RPak
 		public OodleBlockReader Oodle { get; }
 		public long CompressedSize { get; }
 		public long DecompressedSize { get; }
-		private readonly Func<long, int, byte[]> _readFile;
+		private readonly ReadBytes _readFile;
 
-		public PakData( string name, Func<long, int, byte[]> readFile )
+		public PakData( string name, ReadBytes readFile )
 		{
 			_readFile = readFile;
-			Header = readFile( 0, HeaderSize );
+			Header = new byte[HeaderSize];
+			readFile( 0, Header );
 			if ( !IsSupportedHeader( Header, out var reason ) )
 				throw new InvalidDataException( $"{name}: {reason}." );
 			var flags = BinaryPrimitives.ReadUInt16LittleEndian( Header.AsSpan( 6 ) );
@@ -321,7 +327,7 @@ public sealed partial class RPak
 		{
 			if ( Oodle == null )
 			{
-				_readFile( position, destination.Length ).CopyTo( destination );
+				_readFile( position, destination );
 				return;
 			}
 			if ( position < HeaderSize )
@@ -345,11 +351,16 @@ public sealed partial class RPak
 	public int PageCount => _pages.Length;
 	public int PageSize( int index ) => _pageSizes[index];
 
-	public byte[] Read( PagePtr pointer, int length )
+	public byte[] Read( PagePtr pointer, int length ) => ReadAt( Position( pointer, length ), length );
+
+	/// <summary>As above, filling <paramref name="destination"/>.</summary>
+	public void Read( PagePtr pointer, Span<byte> destination ) => ReadAt( Position( pointer, destination.Length ), destination );
+
+	private long Position( PagePtr pointer, int length )
 	{
 		if ( !pointer.IsValid || pointer.Index >= _pages.Length || pointer.Offset + (long)length > _pageSizes[pointer.Index] )
 			throw new InvalidDataException( $"{Name}: invalid page read {pointer} + {length}." );
-		return ReadAt( _pages[pointer.Index] + pointer.Offset, length );
+		return _pages[pointer.Index] + pointer.Offset;
 	}
 
 	public PagePtr ReadPointer( PagePtr pointer, int offset )

@@ -56,6 +56,7 @@ namespace ApexMount.Formats;
 /// <item><term>+0xC8</term><description>u16 offset (field relative) of the LOD switch distances, +0xCA u16 LOD count</description></item>
 /// <item><term>+0xD8</term><description>u16 source file name offset (always 0xF4, the end of the header)</description></item>
 /// <item><term>+0xDA</term><description>u16 linear bone table offset (bone transforms, structure of arrays)</description></item>
+/// <item><term>+0xE6</term><description>u16 collision data offset, +0xE8 u8 movement shape index (see <see cref="ModelCollision"/>)</description></item>
 /// </list>
 /// <para>Bone (0xC): u32 contents, u8 unknown, u8 surface prop lookup, u16 surface prop name, u16 unknown, u16 name.
 /// Bone data (0x10): i16 parent, u16 unknown, u32 flags, u8 unknown (0xFF or a small index), u8 procedural type, u16
@@ -443,10 +444,8 @@ public sealed class ModelAsset
 		}
 		if ( group.Compression != 3 )
 			throw new NotSupportedException( $"geometry compression {group.Compression}" );
-		var memory = OodleDecoder.Decompress( stored, 0, 0, stored.Length, group.Size );
-		if ( memory.Length == group.Size ) return memory;
 		var data = new byte[group.Size];
-		Array.Copy( memory, data, data.Length );
+		OodleDecoder.Decompress( ( position, destination ) => stored.AsSpan( (int)position, destination.Length ).CopyTo( destination ), 0, stored.Length, data );
 		return data;
 	}
 
