@@ -121,6 +121,7 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 
 			var world = new GameObject( true, "worldspawn" );
 			BuildWorld( map, world );
+			BuildTerrain( map.Bsp, world );
 			var worldBuilt = timer.Elapsed.TotalSeconds;
 
 			var models = new Dictionary<(ulong Guid, string Name), Model>();

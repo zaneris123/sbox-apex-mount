@@ -100,8 +100,10 @@ public enum LayerBlendMode
 /// with c_layerBlendRamp and layerBlendTexture.</param>
 /// <param name="Albedo2Uv">Where the second layer is sampled, as <paramref name="AlbedoUv"/>.</param>
 /// <param name="LayerBlendUv">Where the blend mask is sampled, as <paramref name="AlbedoUv"/>.</param>
+/// <param name="BlendsToClear">There is no second layer: the blend fades the material out ("_b2t", blend to transparent: snow and
+/// dirt laid over a road). The game's opacity is the albedo's alpha times 1 - blend.</param>
 public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, bool AlphaEdgeFade, bool AlphaDistanceFade, bool AlphaModulatesEmissive,
-	LayerBlendMode LayerBlend = LayerBlendMode.None, TextureUvMapping? Albedo2Uv = null, TextureUvMapping? LayerBlendUv = null );
+	LayerBlendMode LayerBlend = LayerBlendMode.None, TextureUvMapping? Albedo2Uv = null, TextureUvMapping? LayerBlendUv = null, bool BlendsToClear = false );
 
 /// <summary>
 /// A matl asset (version 23, header size 0xC8).
@@ -481,8 +483,11 @@ public sealed class MaterialAsset
 			return default;
 		TextureUvMapping? Uv( TextureRole role ) => GetSlot( role ) is var slot && slot >= 0 ? ShaderUvEvaluator.Mapping( vertex, pixel, slot, ConstantBuffer ) : null;
 		var reads = pixel.UberOffsetsRead;
-		// Blend layers: the shader reads the ramp and samples a second albedo (the "_bm" blend materials)
-		var layerBlend = !reads.Contains( 0x8C ) || GetSlot( TextureRole.Albedo2 ) is not (>= 0 and var albedo2) || !pixel.Samples.ContainsKey( albedo2 )
+		// Blend layers: the shader reads the ramp and samples a second albedo (the "_bm" blend materials), or only the mask
+		// that fades the first out ("_b2t")
+		bool Samples( TextureRole role ) => GetSlot( role ) is >= 0 and var slot && pixel.Samples.ContainsKey( slot );
+		var secondLayer = Samples( TextureRole.Albedo2 );
+		var layerBlend = !reads.Contains( 0x8C ) || !secondLayer && !(IsTranslucent && Samples( TextureRole.LayerBlend ))
 			? LayerBlendMode.None
 			: !reads.Contains( ZUpBlendMinOffset ) ? LayerBlendMode.VertexAlpha
 			: pixel.ZUpBlendUsesNormalMap ? LayerBlendMode.ZUpNormalMapped : LayerBlendMode.ZUp;
@@ -493,7 +498,8 @@ public sealed class MaterialAsset
 			reads.Contains( 0xB4 ) && reads.Contains( 0xB8 ),
 			reads.Contains( 0xA4 ) && UseAlphaModulateEmissive != 0,
 			layerBlend,
-			layered ? Uv( TextureRole.Albedo2 ) : null,
-			layered ? Uv( TextureRole.LayerBlend ) : null );
+			secondLayer ? Uv( TextureRole.Albedo2 ) : null,
+			layered ? Uv( TextureRole.LayerBlend ) : null,
+			layered && !secondLayer );
 	}
 }

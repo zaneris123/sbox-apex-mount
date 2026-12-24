@@ -91,6 +91,7 @@ public struct ApexModel : ISurface
 	float3 R2UvTranslate;                                  // c_uv1Translate, 1 when it's a scroll rate
 	float R2WorldUv;                                       // 1: the transform takes the world position's xy (terrain)
 	float R2LayerBlend;                                    // LayerBlendMode: 0 none, 1 vertex alpha, 2 z-up, 3 z-up normal-mapped
+	float R2LayerClear;                                    // 1: no second layer, the blend fades the first out ("_b2t")
 	float3 R2ZUpBlend = float3( 1, 0, 1 );                 // z-up blend's normal.z max and min, scale (c_zUpBlending*)
 	float4 R2Layer2Tint = float4( 1, 1, 1, 0 );            // the second layer's albedo tint, c_layerBlendRamp
 	float4 R2Layer2UvRotScale = float4( 1, 0, 0, 1 );      // where the second layer is sampled, as R2Uv*
@@ -153,7 +154,8 @@ public struct ApexModel : ISurface
 		r.Occlusion = i.Sample( Occlusion, r.Uv ).r * i.Sample( Cavity, r.Uv ).r;
 		r.Normal = WorldNormal( i, xy, R2UvRotScale, R2WorldUv );
 
-		// Blend materials mix a second layer over the first, every texture alike
+		// Blend materials mix a second layer over the first, every texture alike, or fade the first out
+		float shown = saturate( i.Varyings.Color.a );
 		if ( R2LayerBlend > 0.5 )
 		{
 			float mask = i.Sample( LayerBlend, MapUv( i, R2BlendUvRotScale, R2BlendUvTranslate, R2BlendWorldUv ) ).r;
@@ -161,7 +163,12 @@ public struct ApexModel : ISurface
 			float3 normal2 = WorldNormal( i, i.Sample( Normal2, uv2 ).rg * 2.0 - 1.0, R2Layer2UvRotScale, R2Layer2WorldUv );
 			float blend = LayerAmount( R2LayerBlend > 1.5 ? ZUpStrength( normalize( i.Normal ).z ) : i.Varyings.Color.a, mask );
 			if ( R2LayerBlend > 2.5 )
-				blend = LayerAmount( ZUpStrength( lerp( r.Normal.z, normal2.z, blend ) ), mask );
+				blend = LayerAmount( ZUpStrength( lerp( r.Normal.z, R2LayerClear > 0.5 ? r.Normal.z : normal2.z, blend ) ), mask );
+			if ( R2LayerClear > 0.5 )
+			{
+				shown = 1.0 - blend;
+				blend = 0;
+			}
 			color.rgb = lerp( color.rgb, i.Sample( Color2, uv2 ).rgb * R2Layer2Tint.rgb, blend );
 			gloss = lerp( gloss, i.Sample( Gloss2, uv2 ).r, blend );
 			specular = lerp( specular, i.Sample( Specular2, uv2 ).rgb, blend );
@@ -170,9 +177,10 @@ public struct ApexModel : ISurface
 		}
 		r.Emissive = i.Sample( Emissive, i.Uv ).rgb * R2EmissiveTint.rgb;
 		float opacity = ( UseColorAlpha > 0.5 ? color.a : 1.0 ) * i.Sample( Opacity, r.Uv ).r * R2AlbedoTint.a;
-		// A blended surface fades by its mesh's vertex alpha (the world's overlays); opaque and cut-out ones don't
+		// A blended surface fades by its mesh's vertex alpha (the world's overlays) or its blend mask; opaque and cut-out ones
+		// don't
 		if ( Translucent || Additive )
-			opacity *= saturate( i.Varyings.Color.a );
+			opacity *= shown;
 
 		// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera
 		float3 fromCamera = i.Position - i.Camera;

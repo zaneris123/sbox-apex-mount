@@ -38,6 +38,10 @@ public sealed partial class MapAsset
 	public const int LumpTexData = 0x02;
 	public const int LumpVertices = 0x03;
 	public const int LumpModels = 0x0E;
+	public const int LumpCollisionNodes = 0x12;
+	public const int LumpCollisionLeaves = 0x13;
+	public const int LumpTerrain = 0x15;
+	public const int LumpTerrainHeights = 0x16;
 	/// <summary>Surface names. In these builds texdata name offsets point into this lump (0x2B is a zeroed stub).</summary>
 	public const int LumpSurfaceNames = 0x0F;
 	public const int LumpVertexNormals = 0x1E;

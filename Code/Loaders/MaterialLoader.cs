@@ -116,6 +116,7 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		if ( source.SecondLayer is { } layer )
 		{
 			material.Set( "g_flR2LayerBlend", (float)(int)layer.Mode );
+			material.Set( "g_flR2LayerClear", layer.IsClear ? 1f : 0f );
 			material.Set( "g_vR2ZUpBlend", new Vector3( layer.ZUp.Max, layer.ZUp.Min, layer.ZUp.Scale ) );
 			material.Set( "g_tColor2", Get( layer.AlbedoGuid ) ?? Texture.White );
 			material.Set( "g_tNormal2", Get( layer.NormalGuid ) ?? FlatNormal );

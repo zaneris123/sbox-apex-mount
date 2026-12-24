@@ -15,7 +15,7 @@ partial class MapLoader
 	const float WorldCellSize = 8192;
 
 	/// <summary>What a world mesh is drawn with when its material can't be resolved.</summary>
-	const string FallbackMaterial = "materials/dev/reflectivity_50.vmat";
+	internal const string FallbackMaterial = "materials/dev/reflectivity_50.vmat";
 
 	/// <summary>A cell's geometry: one render batch per material, and every solid triangle for its collision mesh.</summary>
 	sealed class Cell

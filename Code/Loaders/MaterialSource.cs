@@ -96,10 +96,11 @@ public interface IMaterialSource
 /// <summary>
 /// A blend material's second layer: its textures (0 where absent) and how it's mixed over the first. The game's shaders
 /// mix every texture by <c>saturate(a + ramp * (mask + a - 1))</c>, mask the blend texture and a what <c>Mode</c> says: the
-/// mesh's vertex alpha, or how far the surface faces up (<c>ZUp</c>, see <see cref="MaterialAsset.ZUpBlend"/>).
+/// mesh's vertex alpha, or how far the surface faces up (<c>ZUp</c>, see <see cref="MaterialAsset.ZUpBlend"/>). When
+/// <paramref name="IsClear"/>, there's nothing in the layer: the first fades out instead.
 /// </summary>
 public sealed record MaterialLayer( ulong AlbedoGuid, ulong NormalGuid, ulong GlossGuid, ulong SpecularGuid, ulong AmbientOcclusionGuid,
-	ulong BlendMaskGuid, LayerBlendMode Mode, (float Max, float Min, float Scale) ZUp, float Ramp, (float R, float G, float B) AlbedoTint, TextureUvMapping Uv, TextureUvMapping BlendUv );
+	ulong BlendMaskGuid, LayerBlendMode Mode, (float Max, float Min, float Scale) ZUp, float Ramp, (float R, float G, float B) AlbedoTint, TextureUvMapping Uv, TextureUvMapping BlendUv, bool IsClear = false );
 
 internal static class MaterialSource
 {
@@ -140,7 +141,7 @@ internal static class MaterialSource
 			SecondLayer = use.LayerBlend != LayerBlendMode.None
 				? new MaterialLayer( m.GetTexture( TextureRole.Albedo2 ), m.GetTexture( TextureRole.Normal2 ), m.GetTexture( TextureRole.Gloss2 ),
 					m.GetTexture( TextureRole.Specular2 ), m.GetTexture( TextureRole.AmbientOcclusion2 ), m.GetTexture( TextureRole.LayerBlend ),
-					use.LayerBlend, m.ZUpBlend, m.LayerBlendRamp, m.AlbedoTint2, use.Albedo2Uv ?? TextureUvMapping.Identity, use.LayerBlendUv ?? TextureUvMapping.Identity )
+					use.LayerBlend, m.ZUpBlend, m.LayerBlendRamp, m.AlbedoTint2, use.Albedo2Uv ?? TextureUvMapping.Identity, use.LayerBlendUv ?? TextureUvMapping.Identity, use.BlendsToClear )
 				: null,
 		};
 	}
