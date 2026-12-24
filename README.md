@@ -54,6 +54,10 @@ were tested, and there will be rough edges.
   mounting and bury the rest, but every sound there is loads by its name alone: `mount://apex/sounds/<name>.vsnd`, or
   `mount://apex/sounds/<language>/<name>.vsnd` for a voice in another installed language. Sounds with 4, 6 or 8 channels
   are mixed down to stereo.
+- **Surfaces** (`mount://apex/surfaces/<name>.surface`): what things are made of, from Apex's own collision data. A trace
+  against a map or prop says so in its `Surface`: its name is Apex's ("snow", "metalgrate"), its tags are the names of the
+  surfaces it's a kind of ("asphalt" is "rock" and "concrete"), and its base is the s&box surface most like it, for sounds and
+  effects. They all have the friction of s&box's default surface.
 - **Patches**: paks are read as the game has them, with their newest patch applied.
 
 ## What it doesn't do (yet)

@@ -26,6 +26,8 @@ partial class MapLoader
 	{
 		public readonly Dictionary<GroundSet, TerrainMesh<TerrainVertex>> Drawn = [];
 		public readonly TerrainMesh<Vector3> Solid = new();
+		/// <summary>What each solid triangle is made of.</summary>
+		public readonly List<byte> SolidSurfaces = [];
 	}
 
 	/// <typeparam name="T">What there is at a corner: a vertex, or only its position.</typeparam>
@@ -131,7 +133,8 @@ partial class MapLoader
 			builder.AddMesh( mesh );
 		}
 		if ( solid )
-			builder.AddCollisionMesh( CollectionsMarshal.AsSpan( part.Solid.Vertices ), CollectionsMarshal.AsSpan( part.Solid.Indices ) );
+			builder.AddCollisionMesh( CollectionsMarshal.AsSpan( part.Solid.Vertices ), CollectionsMarshal.AsSpan( part.Solid.Indices ),
+				CollectionsMarshal.AsSpan( part.SolidSurfaces ), Host.GetSurface );
 		var model = ModelLoader.KeepMaterials( builder.Create(), used );
 		_models.Add( model );
 

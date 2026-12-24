@@ -10,6 +10,7 @@ namespace ApexMount;
 /// <see cref="TexturePaks"/> (<see cref="MaterialRegistration"/>, <c>materials/&lt;name&gt;.vmat</c>, <c>textures/.../&lt;name&gt;.vtex</c>).
 /// A model's materials and textures are found by GUID in any indexed pak (<see cref="TryFindAsset"/>), as they're often
 /// in another pak than the model, and built under their listed path when they have one (else <see cref="MaterialPath"/>).
+/// What things are made of is listed too (<see cref="SurfaceRegistration"/>, <c>surfaces/&lt;name&gt;.surface</c>).
 /// Sounds come from a bank of their own (<see cref="SoundBank"/>, <c>sounds/&lt;group&gt;/&lt;name&gt;.vsnd</c>).
 /// </summary>
 public sealed partial class GameMount : BaseGameMount
@@ -105,6 +106,8 @@ public sealed partial class GameMount : BaseGameMount
 		_effectMaterials.Clear();
 		_materialPaths = [];
 		_texturePaths = [];
+		_surfaceProperties = [];
+		_surfaces = [];
 	}
 
 	protected override Task Mount( MountContext context )
@@ -129,6 +132,7 @@ public sealed partial class GameMount : BaseGameMount
 		TryRegister( context, "Models", ModelRegistration.Register );
 		TryRegister( context, "Materials and textures", MaterialRegistration.Register );
 		GradingLoader.Register( this, context );
+		TryRegister( context, "Surfaces", SurfaceRegistration.Register );
 		TryRegister( context, "Maps", MapRegistration.Register );
 		TryRegister( context, "Sounds", SoundRegistration.Register );
 

@@ -24,6 +24,8 @@ partial class MapLoader
 		public Batch[] Batches;
 		public Vector3[] CollisionPositions;
 		public int[] CollisionIndices;
+		/// <summary>What each solid triangle is made of.</summary>
+		public byte[] CollisionSurfaces;
 	}
 
 	/// <summary>The meshes of a cell drawn with one material, merged. Its arrays are allocated at their full size, then filled.</summary>
@@ -156,7 +158,7 @@ partial class MapLoader
 			builder.AddMesh( mesh );
 		}
 		if ( hasCollision )
-			builder.AddCollisionMesh( cell.CollisionPositions.AsSpan(), cell.CollisionIndices.AsSpan() );
+			builder.AddCollisionMesh( cell.CollisionPositions.AsSpan(), cell.CollisionIndices.AsSpan(), cell.CollisionSurfaces, Host.GetSurface );
 		// With the material each lightmapped copy was made from: a copy may share its original's textures.
 		var model = ModelLoader.KeepMaterials( builder.Create(),
 			cell.Batches.SelectMany( b => new[] { materials[b.Key], materials.GetValueOrDefault( b.Key.Split( '@' )[0] ) } ) );
@@ -201,6 +203,7 @@ partial class MapLoader
 		var batches = sizes.ToDictionary( s => s.Key, s => new Batch( s.Key, s.Value.Vertices, s.Value.Indices ) );
 		cell.CollisionPositions = new Vector3[solidVertices];
 		cell.CollisionIndices = new int[solidIndices];
+		cell.CollisionSurfaces = new byte[solidIndices / 3];
 		int vertex = 0, index = 0;
 		foreach ( var m in cell.Meshes )
 		{
@@ -211,6 +214,7 @@ partial class MapLoader
 				continue;
 			mesh.Positions.CopyTo( cell.CollisionPositions, vertex );
 			CopyIndices( mesh.Indices, vertex, mesh.Positions.Length, cell.CollisionIndices.AsSpan( index, TriangleIndices( mesh ) ) );
+			FindSurfaces( mesh, cell.CollisionSurfaces.AsSpan( index / 3, TriangleIndices( mesh ) / 3 ) );
 			vertex += mesh.Positions.Length;
 			index += TriangleIndices( mesh );
 		}
@@ -218,6 +222,19 @@ partial class MapLoader
 		cell.Batches = batches.Values.ToArray();
 		foreach ( var batch in cell.Batches )
 			ComputeTangents( batch.Vertices, batch.Indices );
+	}
+
+	/// <summary>What each of a mesh's triangles is made of: the layer there's most of. The game's own collision has the same.</summary>
+	static void FindSurfaces( MapWorldMesh mesh, Span<byte> surfaces )
+	{
+		surfaces.Fill( mesh.Surface );
+		if ( mesh.UpperSurface == mesh.Surface || mesh.Colors is not { } colors )
+			return;
+		const uint half = 3 * 255 / 2;
+		uint Alpha( int index ) => (uint)index < (uint)colors.Length ? colors[index] >> 24 : 0;
+		for ( var t = 0; t < surfaces.Length; t++ )
+			if ( Alpha( mesh.Indices[t * 3] ) + Alpha( mesh.Indices[t * 3 + 1] ) + Alpha( mesh.Indices[t * 3 + 2] ) > half )
+				surfaces[t] = mesh.UpperSurface;
 	}
 
 	/// <summary>

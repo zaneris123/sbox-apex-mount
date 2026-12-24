@@ -198,7 +198,28 @@ partial class MapLoader
 						if ( (index[i] = part.Solid.Find( corners[i] )) < 0 )
 							index[i] = part.Solid.Add( corners[i], Position( corners[i], heights[i] ) );
 					part.Solid.AddQuad( index );
+					// Two triangles
+					var surface = MainSurface( x, y, step );
+					part.SolidSurfaces.Add( surface );
+					part.SolidSurfaces.Add( surface );
 				}
+		}
+
+		/// <summary>What most of a square of cells is made of.</summary>
+		byte MainSurface( int x0, int y0, int step )
+		{
+			Span<byte> found = stackalloc byte[TerrainBlock * TerrainBlock];
+			for ( var y = 0; y < step; y++ )
+				_terrain.Surfaces.AsSpan( (y0 + y) * _terrain.Size + x0, step ).CopyTo( found[(y * step)..] );
+			found = found[..(step * step)];
+			var main = found[0];
+			if ( found.IndexOfAnyExcept( main ) < 0 )
+				return main;
+			var most = 0;
+			foreach ( var surface in found )
+				if ( found.Count( surface ) is var count && count > most )
+					(most, main) = (count, surface);
+			return main;
 		}
 
 		/// <summary>Lists a block's drawn quads and their grounds.</summary>

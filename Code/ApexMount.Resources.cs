@@ -114,7 +114,7 @@ partial class GameMount
 				using ( LoadStats.Measure( "model decode" ) ) source = ModelSource.Open( this, pak, asset );
 				_buildingMaterials = BuildMaterials( source.MaterialGuids );
 			}
-			using ( LoadStats.Measure( "model build (incl. materials)" ) ) return ModelLoader.Create( source, path, GetMaterial );
+			using ( LoadStats.Measure( "model build (incl. materials)" ) ) return ModelLoader.Create( source, path, GetMaterial, GetSurface );
 		}
 		catch ( Exception e ) when ( e.IsUnreadable() )
 		{

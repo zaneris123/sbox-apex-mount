@@ -115,6 +115,7 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 			scene.NavMesh.GenerateLinks = false;
 
 		var timer = System.Diagnostics.Stopwatch.StartNew();
+		Host.LoadSurfaces();
 		var pak = Host.GetPak( PakName );
 		var asset = MapSource.FindMapAsset( pak ) ?? throw new InvalidDataException( $"{PakName} has no rmap asset." );
 		var map = MapSource.Open( Host, pak, asset );

@@ -28,6 +28,8 @@ public interface IMapSource
 /// <see cref="MaterialName"/> (null when unknown). <see cref="LightmapUv"/> and <see cref="Colors"/> are parallel to
 /// <see cref="Positions"/> too (either may be null): the UV into lightmap page <see cref="LightmapPage"/> (-1 when the
 /// mesh isn't lightmapped), and the RGBA8 vertex colour as stored (red in the low byte, alpha in the top byte).
+/// <see cref="Surface"/> is what it's made of (<see cref="SurfaceProperty.Id"/>), and <see cref="UpperSurface"/> what the layer
+/// that the colour's alpha blends in is.
 /// </summary>
 public sealed record MapWorldMesh(
 	Vector3[] Positions,
@@ -40,7 +42,9 @@ public sealed record MapWorldMesh(
 	bool Visible = true,
 	Vector2[] LightmapUv = null,
 	int LightmapPage = -1,
-	uint[] Colors = null );
+	uint[] Colors = null,
+	byte Surface = 0,
+	byte UpperSurface = 0 );
 
 /// <summary>
 /// One static prop. The model is an "mdl_" asset in the same map pak, referenced by <see cref="ModelGuid"/> (0 when
@@ -99,8 +103,9 @@ internal static class MapSource
 		// The material sorts and lightmap headers each mesh's lightmap page comes from, read once before the workers share them.
 		_ = map.MaterialSorts;
 		_ = map.LightmapHeaders;
+		var surfaces = map.ReadSurfaces();
 		using ( LoadStats.Measure( "map world convert (wall)" ) )
-			ParallelFor( 0, meshes.Count, i => world[i] = ConvertMesh( map, meshes[i], effectMaterials ) );
+			ParallelFor( 0, meshes.Count, i => world[i] = ConvertMesh( map, meshes[i], effectMaterials, surfaces ) );
 
 		// The lighting is still to be read; the geometry has been copied out.
 		map.ReleaseGeometry();
@@ -143,7 +148,8 @@ internal static class MapSource
 	}
 
 	/// <summary>A world mesh with what's drawn and solid of it decided; null when it's empty.</summary>
-	static MapWorldMesh ConvertMesh( MapAsset map, MapAsset.WorldMesh m, HashSet<ulong> effectMaterials )
+	static MapWorldMesh ConvertMesh( MapAsset map, MapAsset.WorldMesh m, HashSet<ulong> effectMaterials,
+		IReadOnlyDictionary<string, (byte Upper, byte Base)> surfaces )
 	{
 		if ( m.Positions is null || m.Indices is null || m.Indices.Length == 0 )
 			return null;
@@ -154,11 +160,12 @@ internal static class MapSource
 		// It sits exactly on the surface beneath it, which already collides, so it isn't solid itself.
 		var overlay = !m.IsTool && !effect && (m.Flags & MapAsset.MeshFlagOverlay) != 0;
 		var solid = !effect && !overlay && (!m.IsTool || m.MaterialPath.Contains( "clip", StringComparison.Ordinal ));
+		var surface = m.MaterialName is null ? default : surfaces.GetValueOrDefault( m.MaterialName );
 		return new MapWorldMesh(
 			ToVectors( m.Positions ), m.Normals is null ? null : ToVectors( m.Normals ),
 			m.Uv0 is null ? null : ToVectors( m.Uv0 ), m.Indices, m.MaterialGuid, m.MaterialPath ?? m.MaterialName,
 			solid, !m.IsTool && !effect,
-			m.LightmapUv is null ? null : ToVectors( m.LightmapUv ), map.LightmapPageOf( m ), m.Colors );
+			m.LightmapUv is null ? null : ToVectors( m.LightmapUv ), map.LightmapPageOf( m ), m.Colors, surface.Base, surface.Upper );
 	}
 
 	static Vector3[] ToVectors( System.Numerics.Vector3[] source )

@@ -24,7 +24,8 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 	/// bones, triangle winding reversed, no axis conversion (Respawn models are Source's inches, Z up, as s&amp;box's).
 	/// </summary>
 	/// <param name="getMaterial">The material for a "matl" GUID (null or an error material when it can't be loaded).</param>
-	internal static Model Create( IModelSource source, string name, Func<ulong, Material> getMaterial )
+	/// <param name="getSurface">The surface for one of the game's surface numbers (null for s&amp;box's default).</param>
+	internal static Model Create( IModelSource source, string name, Func<ulong, Material> getMaterial, Func<byte, Surface> getSurface )
 	{
 		var builder = Model.Builder.WithName( name );
 
@@ -67,7 +68,7 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 		// Static props only (no skeleton beyond a root, no animations). s&box copies a collision mesh for every collider, so
 		// Apex's simple movement shape matters on a map with 250,000 props; the trace mesh above has the exact surface.
 		if ( source.Collision is { } collision && source.Bones.Count <= 1 && source.Animations is not { Count: > 0 } )
-			builder.AddCollisionMesh( ModelSource.Vec3( collision.Positions ).AsSpan(), collision.Indices.AsSpan() );
+			builder.AddCollisionMesh( ModelSource.Vec3( collision.Positions ).AsSpan(), collision.Indices.AsSpan(), collision.Surfaces, getSurface );
 
 		AddHitboxes( builder, source, boneNames );
 		materials.AddGroups( builder );
