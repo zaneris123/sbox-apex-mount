@@ -22,24 +22,23 @@ partial class MapLoader
 	/// <summary>One model's worth of terrain: what's drawn, by its pair of layers, and what's solid.</summary>
 	sealed class TerrainPart
 	{
-		public readonly Dictionary<(byte A, byte B), TerrainMesh> Drawn = [];
-		public readonly TerrainMesh Solid = new();
-		/// <summary>The corners of what's solid, for its collision.</summary>
-		public Vector3[] SolidPoints;
+		public readonly Dictionary<(byte A, byte B), TerrainMesh<TerrainVertex>> Drawn = [];
+		public readonly TerrainMesh<Vector3> Solid = new();
 	}
 
-	sealed class TerrainMesh
+	/// <typeparam name="T">What there is at a corner: a vertex, or only its position.</typeparam>
+	sealed class TerrainMesh<T> where T : struct
 	{
 		/// <summary>Vertices by corner, its y in the high half.</summary>
 		readonly Dictionary<int, int> _indexOf = [];
-		public readonly List<Vertex> Vertices = [];
+		public readonly List<T> Vertices = [];
 		public readonly List<int> Indices = [];
 		public BBox Bounds;
 
 		/// <summary>The vertex already made for a corner, or -1.</summary>
 		public int Find( (int X, int Y) corner ) => _indexOf.TryGetValue( corner.Y << 16 | corner.X, out var index ) ? index : -1;
 
-		public int Add( (int X, int Y) corner, in Vertex vertex )
+		public int Add( (int X, int Y) corner, in T vertex )
 		{
 			var index = Vertices.Count;
 			_indexOf[corner.Y << 16 | corner.X] = index;
@@ -113,7 +112,7 @@ partial class MapLoader
 			builder.AddMesh( mesh );
 		}
 		if ( solid )
-			builder.AddCollisionMesh( part.SolidPoints.AsSpan(), CollectionsMarshal.AsSpan( part.Solid.Indices ) );
+			builder.AddCollisionMesh( CollectionsMarshal.AsSpan( part.Solid.Vertices ), CollectionsMarshal.AsSpan( part.Solid.Indices ) );
 		var model = ModelLoader.KeepMaterials( builder.Create(), used );
 		_models.Add( model );
 

@@ -32,7 +32,7 @@ partial class MapLoader
 		int _vertex, _index;
 
 		public string Key => key;
-		public Vertex[] Vertices { get; } = new Vertex[vertexCount];
+		public WorldVertex[] Vertices { get; } = new WorldVertex[vertexCount];
 		public int[] Indices { get; } = new int[indexCount];
 		public BBox Bounds { get; private set; }
 
@@ -47,9 +47,13 @@ partial class MapLoader
 				var uv = mesh.Uv0 is { } uvs && v < uvs.Length ? uvs[v] : Vector2.Zero;
 				var lightmapUv = mesh.LightmapUv is { } lightmapUvs && v < lightmapUvs.Length ? lightmapUvs[v] : Vector2.Zero;
 				var color = mesh.Colors is { } colors && v < colors.Length ? colors[v] : 0xFFFFFFFFu;
-				vertices[v] = new Vertex( source[v], normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
+				// Its tangent is worked out once the whole batch is there
+				vertices[v] = new WorldVertex
 				{
-					TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 ),
+					Position = source[v],
+					Normal = normal,
+					TexCoord0 = uv,
+					TexCoord1 = lightmapUv,
 					Color = new Color32( (byte)color, (byte)(color >> 8), (byte)(color >> 16), (byte)(color >> 24) ),
 				};
 				bounds = bounds.AddPoint( source[v] );
@@ -234,7 +238,7 @@ partial class MapLoader
 	}
 
 	/// <summary>Area-weighted vertex normals, for meshes the map gives none.</summary>
-	static void ComputeNormals( Span<Vertex> vertices, Span<int> indices, int offset )
+	static void ComputeNormals( Span<WorldVertex> vertices, Span<int> indices, int offset )
 	{
 		for ( var i = 0; i + 2 < indices.Length; i += 3 )
 		{
@@ -249,7 +253,7 @@ partial class MapLoader
 	}
 
 	/// <summary>Per-vertex tangents from the UVs, as RespawnMapLoader computes them.</summary>
-	static void ComputeTangents( Vertex[] vertices, int[] indices )
+	static void ComputeTangents( WorldVertex[] vertices, int[] indices )
 	{
 		var tangents = new Vector3[vertices.Length];
 		for ( var i = 0; i + 2 < indices.Length; i += 3 )

@@ -154,7 +154,6 @@ partial class MapLoader
 			// Done here rather than when it's placed, which is one part at a time on the loading thread.
 			foreach ( var mesh in part.Drawn.Values )
 				mesh.Bounds = BBox.FromPoints( mesh.Vertices.Select( v => v.Position ) );
-			part.SolidPoints = part.Solid.Vertices.Select( v => v.Position ).ToArray();
 			return part;
 		}
 
@@ -183,32 +182,29 @@ partial class MapLoader
 					if ( !whole )
 						continue;
 
-					byte a = 0, b = 0;
-					var mesh = part.Solid;
-					if ( shares is not null )
+					// The quads around a corner share its vertex
+					if ( shares is null )
 					{
-						if ( !PickLayers( corners, step, shares, out a, out b ) )
-							continue;
-						if ( !part.Drawn.TryGetValue( (a, b), out mesh ) )
-							part.Drawn[(a, b)] = mesh = new TerrainMesh();
+						for ( var i = 0; i < 4; i++ )
+							if ( (index[i] = part.Solid.Find( corners[i] )) < 0 )
+								index[i] = part.Solid.Add( corners[i], Position( corners[i], heights[i] ) );
+						part.Solid.AddQuad( index );
+						continue;
 					}
+					if ( !PickLayers( corners, step, shares, out var a, out var b ) )
+						continue;
+					if ( !part.Drawn.TryGetValue( (a, b), out var mesh ) )
+						part.Drawn[(a, b)] = mesh = new TerrainMesh<TerrainVertex>();
 					for ( var i = 0; i < 4; i++ )
-					{
-						// The quads around a corner share its vertex
-						index[i] = mesh.Find( corners[i] );
-						if ( index[i] >= 0 )
-							continue;
-						var vertex = new Vertex
-						{
-							Position = new Vector3( _terrain.Origin.X + corners[i].X * _terrain.CellX, _terrain.Origin.Y + corners[i].Y * _terrain.CellY, heights[i] ),
-						};
-						if ( shares is not null )
-							Dress( ref vertex, corners[i], a == b ? 0 : shares.Of( i, b ) / MathF.Max( shares.Of( i, a ) + shares.Of( i, b ), 1e-6f ) );
-						index[i] = mesh.Add( corners[i], vertex );
-					}
+						if ( (index[i] = mesh.Find( corners[i] )) < 0 )
+							index[i] = mesh.Add( corners[i], Dress( Position( corners[i], heights[i] ), corners[i],
+								a == b ? 0 : shares.Of( i, b ) / MathF.Max( shares.Of( i, a ) + shares.Of( i, b ), 1e-6f ) ) );
 					mesh.AddQuad( index );
 				}
 		}
+
+		Vector3 Position( (int X, int Y) corner, float height ) =>
+			new( _terrain.Origin.X + corner.X * _terrain.CellX, _terrain.Origin.Y + corner.Y * _terrain.CellY, height );
 
 		/// <summary>A corner's height. On a block's edge it follows the coarser of the blocks that share it, so they meet without a crack.</summary>
 		float Height( int x, int y, byte[] steps )
@@ -257,18 +253,23 @@ partial class MapLoader
 			return true;
 		}
 
-		/// <summary>The rest of a drawn vertex. The second layer's share goes in its alpha, as Apex's blended meshes have it.</summary>
-		void Dress( ref Vertex vertex, (int X, int Y) at, float second )
+		/// <summary>A drawn vertex. The second layer's share goes in its alpha, as Apex's blended meshes have it.</summary>
+		TerrainVertex Dress( Vector3 position, (int X, int Y) at, float second )
 		{
 			float Near( int x, int y, float fallback ) => x < 0 || y < 0 || x > _terrain.Size || y > _terrain.Size || float.IsNaN( At( x, y ) ) ? fallback : At( x, y );
-			var z = vertex.Position.z;
+			var z = position.z;
 			var normal = new Vector3( (Near( at.X - 1, at.Y, z ) - Near( at.X + 1, at.Y, z )) / (2 * _terrain.CellX),
 				(Near( at.X, at.Y - 1, z ) - Near( at.X, at.Y + 1, z )) / (2 * _terrain.CellY), 1 ).Normal;
-			vertex.Normal = normal;
-			vertex.Tangent = new Vector4( (Vector3.Forward - normal * normal.x).Normal, -1 );
-			// The layers' materials take the world position; this is the same for one that would rather have a UV.
-			vertex.TexCoord0 = new Vector4( vertex.Position.x / 256, -vertex.Position.y / 256, 0, 0 );
-			vertex.Color = new Color32( 255, 255, 255, (byte)MathF.Round( Math.Clamp( second, 0, 1 ) * 255 ) );
+			return new TerrainVertex
+			{
+				Position = position,
+				Normal = normal,
+				Tangent = new Vector4( (Vector3.Forward - normal * normal.x).Normal, -1 ),
+				// The layers' materials take the world position; this is the same for one that would rather have a UV.
+				TexCoord0 = new Vector2( position.x / 256, -position.y / 256 ),
+				// The second layer's share
+				Color = new Color32( 255, 255, 255, (byte)MathF.Round( Math.Clamp( second, 0, 1 ) * 255 ) ),
+			};
 		}
 	}
 }
