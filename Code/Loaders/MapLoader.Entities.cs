@@ -21,8 +21,7 @@ partial class MapLoader
 		if ( props is null || props.Count == 0 )
 			return 0;
 
-		// Built disabled and enabled once at the end, as the Source mount does its props, so thousands of renderers
-		// and colliders aren't each brought up as they're added.
+		// Left disabled until the scene is loaded: their renderers and colliders aren't needed to write it out
 		var parent = new GameObject( false, "static_props" ) { Parent = world, IsStatic = true };
 		var placed = 0;
 		foreach ( var prop in props )
@@ -49,7 +48,7 @@ partial class MapLoader
 				go.AddComponent<ModelCollider>().Model = model;
 			placed++;
 		}
-		parent.Enabled = true;
+		world.AddComponent<EnableOnLoad>().Target = parent;
 		return placed;
 	}
 
