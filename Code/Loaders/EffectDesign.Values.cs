@@ -174,8 +174,40 @@ partial class EffectDesign
 		var distance = FollowsPlayer( point ) || (other is { } o1 && FollowsPlayer( o1 )) ? PlayerDistance
 			: other is { } o2 ? Distance( PointPosition( point ), PointPosition( o2 ) ) : o.Float( 4 );
 		var value = Remap( distance, o.Float( 0 ), o.Float( 4 ), o.Float( 0x0C ), o.Float( 0x10 ) );
+		// One that would then never be seen, though it doesn't get that far on its own, as dust that fades out 3200 units away.
+		if ( value == 0 && other is null && point == 0 && !FollowsPlayer( point ) && FurthestTravel() < o.Float( 0 ) )
+			value = o.Float( 0x0C );
 		track.Add( Scaling( o, flags ), ( _, _ ) => value );
 		Drop( o, "fixed distance" );
+	}
+
+	/// <summary>How far from the effect its particles can get by where they start and how fast, without forces. Infinite if that depends on something else.</summary>
+	float FurthestTravel()
+	{
+		float start = 0, speed = 0;
+		foreach ( var place in Placements )
+		{
+			var most = MathF.Max( place.Min.Length, place.Max.Length );
+			switch ( place.Kind )
+			{
+				case EffectPlacementKind.Sphere or EffectPlacementKind.Ring:
+					start += place.Distance.y;
+					speed += MathF.Max( MathF.Abs( place.Speed.x ), MathF.Abs( place.Speed.y ) ) + most;
+					break;
+				case EffectPlacementKind.Velocity:
+					speed += MathF.Max( MathF.Abs( place.Speed.x ), MathF.Abs( place.Speed.y ) ) + most;
+					break;
+				case EffectPlacementKind.Box or EffectPlacementKind.Offset:
+					start += most;
+					break;
+				case EffectPlacementKind.Warp:
+					start *= MathF.Max( most, 1 );
+					break;
+				default:
+					return float.PositiveInfinity;
+			}
+		}
+		return LivesForever && speed > 0 ? float.PositiveInfinity : start + speed * _life.Max;
 	}
 
 	/// <summary>
