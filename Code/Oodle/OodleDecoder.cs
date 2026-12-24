@@ -5,7 +5,6 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Numerics;
 
 namespace ApexMount.Oodle;
@@ -37,14 +36,19 @@ public sealed partial class OodleDecoder
 	private readonly int[] offsStream = new int[0x20000];
 	private readonly int[] lenStream = new int[0x20000];
 
-	private static readonly ConcurrentBag<OodleDecoder> Idle = [];
+	/// <summary>Not a ConcurrentBag: its ThreadLocal crashes the editor when threads end after a hotload.</summary>
+	private static readonly Stack<OodleDecoder> Idle = [];
 
 	private OodleDecoder()
 	{
 	}
 
 	/// <summary>Frees the buffers kept for reuse. Call when a big load is done; decoders in use aren't affected.</summary>
-	public static void ReleaseIdle() => Idle.Clear();
+	public static void ReleaseIdle()
+	{
+		lock ( Idle )
+			Idle.Clear();
+	}
 
 	/// <summary>
 	/// Decompresses the <paramref name="srcLength"/> bytes <paramref name="read"/> gives at <paramref name="srcPosition"/>,
@@ -66,12 +70,19 @@ public sealed partial class OodleDecoder
 		}
 	}
 
-	private static OodleDecoder Take() => Idle.TryTake( out var decoder ) ? decoder : new OodleDecoder();
+	private static OodleDecoder Take()
+	{
+		lock ( Idle )
+			if ( Idle.TryPop( out var decoder ) )
+				return decoder;
+		return new OodleDecoder();
+	}
 
 	private void PutBack()
 	{
 		m = [];
-		Idle.Add( this );
+		lock ( Idle )
+			Idle.Push( this );
 	}
 
 	/// <summary>The size of the pieces a stream is made of, decompressed; each but the last is this long.</summary>
