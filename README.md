@@ -54,6 +54,8 @@ were tested, and there will be rough edges.
   ordinary components, with a volume, to change or remove.
   So do its effects: dust, steam, fire, butterflies (`MapEffect`), each while the camera is within the effect's own draw
   distance. Those that Apex's scripts start are placed too, but not enabled.
+  A map with open water has its sea, waves and foam included. Each `water_body` is a `MapEntity` tagged "water" at the
+  water's height, and each `water_wave_volume` a trigger; swimming is up to the game.
   Doors, ziplines, damage and so on are game code, left to whoever uses the map. Map scenes keep s&box's generated navmesh but without its
   automatic jump and drop links: a battle royale map makes tens of thousands, which stall the editor. Turn the
   scene's navmesh GenerateLinks setting on to have them.
@@ -106,7 +108,8 @@ were tested, and there will be rough edges.
   decals) are drawn faded by it, as blended surfaces; the vertex colour's RGB isn't used. Glass, signs and painted
   decals are drawn as they are.
 - **Terrain**: the roads and tracks painted over it aren't drawn, and its textures repeat more visibly than in the game.
-- **Water** reflects the sky rather than its surroundings, and has no refraction.
+- **Water** reflects the sky rather than its surroundings, and only open water (a sea) refracts. The small ripples of a
+  sea are the game's own simulation, so a normal map stands in for them. From below, a sea isn't drawn, as in the game.
 - Some lighting differs from the game: there's no light through leaves, for one.
 
 ## Installing for development

@@ -121,6 +121,15 @@ public sealed partial class DxilShader
 		return names;
 	}
 
+	/// <summary>Where the constants of a shader container's constant buffer of this size are: name to byte offset, or null.</summary>
+	public static Dictionary<string, int> ReadConstantOffsets( byte[] container, int size )
+	{
+		if ( Bitcode( container, "STAT", out _ ) is not { } stat )
+			return null;
+		var module = new DxilModuleReader( stat );
+		return module.Parse( false ) ? module.StructMembers( size ) : null;
+	}
+
 	/// <summary>The LLVM bitcode of a DXIL program part (DXIL or STAT) and its shader kind (0 pixel, 1 vertex, ...), or null.</summary>
 	static byte[] Bitcode( byte[] container, string part, out uint kind )
 	{

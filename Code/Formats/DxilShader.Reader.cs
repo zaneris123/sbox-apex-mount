@@ -492,6 +492,40 @@ partial class DxilShader
 			return result;
 		}
 
+		/// <summary>
+		/// The members of the constant buffer struct of this size: name to byte offset. Null when no struct is that large. The type
+		/// annotations hold a node for each struct, of its size and a node for each member: tag 6 and its name, tag 3 and its
+		/// offset, and more pairs.
+		/// </summary>
+		public Dictionary<string, int> StructMembers( int size )
+		{
+			foreach ( var node in _md )
+			{
+				if ( node is not int[] { Length: > 1 } fields || MdInt( fields[0] ) is not long bytes || bytes != size )
+					continue;
+				var members = new Dictionary<string, int>();
+				for ( var f = 1; f < fields.Length; f++ )
+				{
+					if ( Md( fields[f] ) is not int[] { Length: >= 4 } pairs || pairs.Length % 2 != 0 )
+						continue;
+					string name = null;
+					long? offset = null;
+					for ( var p = 0; p < pairs.Length; p += 2 )
+					{
+						if ( MdInt( pairs[p] ) == 6 )
+							name = Md( pairs[p + 1] ) as string;
+						else if ( MdInt( pairs[p] ) == 3 )
+							offset = MdInt( pairs[p + 1] );
+					}
+					if ( name is not null && offset is { } at && at >= 0 && at < size )
+						members[name] = (int)at;
+				}
+				if ( members.Count > 0 )
+					return members;
+			}
+			return null;
+		}
+
 		/// <summary>Signature element id to (semantic, semantic indices), for inputs (0) or outputs (1).</summary>
 		Dictionary<int, (string Semantic, int[] Indices)> Signature( int which )
 		{

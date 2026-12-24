@@ -23,34 +23,44 @@ partial class MapLoader
 		{
 			if ( !entity.GetClass().StartsWith( "trigger_" ) || !entity.ContainsKey( TriggerShapeKey + "0" ) )
 				continue;
-			List<float[]> hulls;
-			try
-			{
-				hulls = ModelCollision.ReadHulls( ReadTriggerShape( entity ) );
-			}
-			catch ( Exception e ) when ( e.IsUnreadable() || e is FormatException )
+			if ( PlaceVolume( entity, parent ) is not { } go )
 			{
 				unreadable++;
 				continue;
 			}
-
-			var go = PlaceEntity( entity, parent );
-			foreach ( var hull in hulls )
-			{
-				var collider = go.AddComponent<HullCollider>();
-				collider.Type = HullCollider.PrimitiveType.Points;
-				collider.Points = [.. ModelSource.Vec3( hull )];
-				collider.IsTrigger = true;
-				collider.Static = true;
-			}
-			// The shape is in the colliders now, and is most of the entity's text.
-			MapEntity.Attach( go, entity.Where( kv => !kv.Key.StartsWith( TriggerShapeKey ) ).ToDictionary( kv => kv.Key, kv => kv.Value ) );
 			go.Tags.Add( "trigger" );
 			AddSoundArea( go, entity );
 		}
 		if ( unreadable > 0 )
 			Log.Warning( $"{MapName}: {unreadable} triggers were left out, their shapes could not be read." );
 		parent.Enabled = true;
+	}
+
+	/// <summary>A brush entity that isn't drawn, as trigger colliders with the entity's data, or null when its shape can't be read.</summary>
+	static GameObject PlaceVolume( IReadOnlyDictionary<string, string> entity, GameObject parent )
+	{
+		List<float[]> hulls;
+		try
+		{
+			hulls = ModelCollision.ReadHulls( ReadTriggerShape( entity ) );
+		}
+		catch ( Exception e ) when ( e.IsUnreadable() || e is FormatException )
+		{
+			return null;
+		}
+
+		var go = PlaceEntity( entity, parent );
+		foreach ( var hull in hulls )
+		{
+			var collider = go.AddComponent<HullCollider>();
+			collider.Type = HullCollider.PrimitiveType.Points;
+			collider.Points = [.. ModelSource.Vec3( hull )];
+			collider.IsTrigger = true;
+			collider.Static = true;
+		}
+		// The shape is in the colliders now, and is most of the entity's text.
+		MapEntity.Attach( go, entity.Where( kv => !kv.Key.StartsWith( TriggerShapeKey ) ).ToDictionary( kv => kv.Key, kv => kv.Value ) );
+		return go;
 	}
 
 	static byte[] ReadTriggerShape( IReadOnlyDictionary<string, string> entity )

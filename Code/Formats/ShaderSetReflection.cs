@@ -70,6 +70,22 @@ public static class ShaderSetReflection
 		return result;
 	}
 
+	/// <summary>
+	/// Where the constants of a set's materials are in their constant buffer, which is this large: name to byte offset. Null when
+	/// that can't be read.
+	/// </summary>
+	public static Dictionary<string, int> GetConstantOffsets( ulong shaderSetGuid, int size, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
+	{
+		if ( lookup( shaderSetGuid ) is not { } s || s.Asset.TypeName != "shds" || s.Asset.HeaderSize < 0x50 )
+			return null;
+		var h = s.Pak.Read( s.Asset.Header, 0x50 );
+		foreach ( var offset in new[] { 0x48, 0x40 } )
+			if ( ReadShaderBytecode( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( offset ) ), lookup ) is { } bytecode
+				&& DxilShader.ReadConstantOffsets( bytecode, size ) is { } constants )
+				return constants;
+		return null;
+	}
+
 	/// <summary>A shdr asset's bytecode (a DXBC container), or null if it can't be found or read.</summary>
 	public static byte[] ReadShaderBytecode( ulong shaderGuid, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
 	{
