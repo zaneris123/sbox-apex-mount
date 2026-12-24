@@ -11,6 +11,7 @@ public static class BlockDecoder
 {
 	/// <summary>Whether <see cref="Decode"/> knows a format.</summary>
 	public static bool CanDecode( TextureFormat format ) => format is TextureFormat.BC1_UNORM or TextureFormat.BC1_UNORM_SRGB or TextureFormat.BC4_UNORM
+		or TextureFormat.BC7_UNORM or TextureFormat.BC7_UNORM_SRGB
 		or TextureFormat.R8_UNORM or TextureFormat.R8G8B8A8_UNORM or TextureFormat.R8G8B8A8_UNORM_SRGB;
 
 	/// <summary>A mip as RGBA bytes. One-channel formats have their value in red, with the others 0 and alpha 255.</summary>
@@ -28,6 +29,17 @@ public static class BlockDecoder
 					pixels[i * 4] = data[i];
 					pixels[i * 4 + 3] = 255;
 				}
+				return pixels;
+			case TextureFormat.BC7_UNORM or TextureFormat.BC7_UNORM_SRGB:
+				Span<byte> decoded = stackalloc byte[64];
+				for ( int y = 0, at = 0; y < height; y += 4 )
+					for ( var x = 0; x < width; x += 4, at += Bc7Decoder.BlockSize )
+					{
+						Bc7Decoder.Decode( data.Slice( at, Bc7Decoder.BlockSize ), decoded );
+						var across = Math.Min( 4, width - x ) * 4;
+						for ( var row = 0; row < Math.Min( 4, height - y ); row++ )
+							decoded.Slice( row * 16, across ).CopyTo( pixels.AsSpan( ((y + row) * width + x) * 4 ) );
+					}
 				return pixels;
 		}
 

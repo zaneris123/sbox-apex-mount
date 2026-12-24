@@ -78,7 +78,7 @@ internal sealed class EffectSpriteLoader( ulong material, bool firstLayerOnly ) 
 			{
 				var pixels = texture.ReadPermanentMip( first + mip, layer );
 				if ( colors is not null )
-					pixels = PutColorsIn( BlockDecoder.Decode( texture.Format, pixels, width >> mip, height >> mip ), colors );
+					pixels = PutColorsIn( BlockDecoder.Decode( texture.Format, pixels, width >> mip, height >> mip ), colors, texture, sprite );
 				var corner = at + layer / columns * cellHeight * stride + layer % columns * cellWidth;
 				for ( var row = 0; row < cellHeight; row++ )
 					pixels.AsSpan( row * cellWidth, cellWidth ).CopyTo( data.AsSpan( corner + row * stride ) );
@@ -119,14 +119,26 @@ internal sealed class EffectSpriteLoader( ulong material, bool firstLayerOnly ) 
 		return colors;
 	}
 
-	static byte[] PutColorsIn( byte[] pixels, byte[] colors )
+	/// <summary>Colors the values of a texture and gives them their opacity, as the shader does (<see cref="SpriteMaterial.RampChannels"/>).</summary>
+	static byte[] PutColorsIn( byte[] pixels, byte[] colors, TextureAsset texture, SpriteMaterial sprite )
 	{
+		var channels = sprite.RampChannels;
+		var byAlpha = channels == SpriteMaterial.AlphaChannel;
+		var isOpaque = (channels & SpriteMaterial.AlphaChannel) == 0;
+		// A blended one without an opacity would hide what's behind its whole square: its value is used.
+		var isOneChannel = texture.Format is TextureFormat.R8_UNORM or TextureFormat.BC4_UNORM || channels == 0 || (isOpaque && !sprite.IsAdditive);
+		var isSrgb = TextureAsset.IsSrgb( texture.FormatIndex );
 		for ( var i = 0; i < pixels.Length; i += 4 )
 		{
-			var value = pixels[i];
+			var alpha = isOneChannel ? pixels[i] : isOpaque ? (byte)255 : pixels[i + 3];
+			// The GPU makes sRGB colors linear before the shader looks them up in the ramp. Alpha already is.
+			var value = isOneChannel ? alpha : byAlpha ? pixels[i + 3] : isSrgb ? Linear[pixels[i]] : pixels[i];
 			colors.AsSpan( value * 3, 3 ).CopyTo( pixels.AsSpan( i ) );
-			pixels[i + 3] = value;
+			pixels[i + 3] = alpha;
 		}
 		return pixels;
 	}
+
+	/// <summary>sRGB bytes as linear ones.</summary>
+	static readonly byte[] Linear = [.. Enumerable.Range( 0, 256 ).Select( i => i / 255f ).Select( v => (byte)MathF.Round( (v <= 0.04045f ? v / 12.92f : MathF.Pow( (v + 0.055f) / 1.055f, 2.4f )) * 255 ) )];
 }

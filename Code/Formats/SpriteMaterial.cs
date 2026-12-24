@@ -17,7 +17,8 @@ public readonly record struct SpriteSequence( int[] Layers, bool Loops );
 /// The sprite card data is <c>CBufSpriteCard</c> of the shaders' reflection, 0x10 bytes after where the pointer goes.
 /// The pixel shaders write <c>texture * vertex color * c_overbrightFactor * alpha</c>, and hide what's behind it by alpha unless
 /// the material is additive (bit 4 of the flags; on the same materials whose <c>c_fogColorFactor</c> is 0). With a
-/// <c>colorRampTexture</c> the texture has one channel: it's the alpha, and picks the color from the ramp.
+/// <c>colorRampTexture</c> the texture's value picks the color from the ramp. With one channel that's the alpha too; with four
+/// the value is the alpha or the red (<see cref="RampChannels"/>).
 /// </para>
 /// <para>
 /// txan: pointer to its sequences (12 bytes each: u16 first slot, u16 slot count, float duration, u16 flags with 1 for
@@ -40,6 +41,15 @@ public sealed class SpriteMaterial
 
 	/// <summary>The texture that has the colors for the values of <see cref="TextureGuid"/>, or 0.</summary>
 	public ulong RampGuid { get; }
+
+	/// <summary>
+	/// What the shader takes from <see cref="TextureGuid"/> when there is a ramp, bit 0 red to bit 3 alpha: alpha alone is value
+	/// and opacity, red is the value with alpha as the opacity, or with none. 0 when it's not known.
+	/// </summary>
+	public int RampChannels { get; }
+
+	/// <summary>The bit of <see cref="RampChannels"/> for alpha.</summary>
+	public const int AlphaChannel = 8;
 
 	public bool IsAdditive { get; }
 	public float Overbright { get; } = 1;
@@ -70,6 +80,11 @@ public sealed class SpriteMaterial
 		}
 		TextureGuid = Texture( "albedoTexture" );
 		RampGuid = Texture( "colorRampTexture" );
+		if ( RampGuid != 0 && ShaderSetReflection.GetShaders( material.ShaderSetGuid, lookup ).Pixel is { } shader )
+			foreach ( var (slot, name) in names )
+				if ( name == "albedoTexture" && shader.Samples.TryGetValue( slot, out var samples ) )
+					foreach ( var sample in samples )
+						RampChannels |= sample.Channels;
 		IsRefraction = names.ContainsValue( "refractTexture" );
 		IsAdditive = (material.Flags & AdditiveFlag) != 0;
 
