@@ -62,7 +62,7 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		s.AlbedoGuid, s.NormalGuid, s.RoughnessOrGlossGuid, s.IsHair ? 0 : s.SpecularGuid, s.AmbientOcclusionGuid, s.CavityGuid,
 		s.EmissiveGuid, s.OpacityGuid, s.SecondLayer?.AlbedoGuid ?? 0, s.SecondLayer?.NormalGuid ?? 0, s.SecondLayer?.GlossGuid ?? 0,
 		s.SecondLayer?.SpecularGuid ?? 0, s.SecondLayer?.AmbientOcclusionGuid ?? 0, s.SecondLayer?.BlendMaskGuid ?? 0,
-		s.Detail?.Guid ?? 0, s.SecondLayer?.Detail?.Guid ?? 0,
+		s.Detail?.Guid ?? 0, s.SecondLayer?.Detail?.Guid ?? 0, s.Glow?.MultiplyGuid ?? 0,
 	];
 
 	/// <summary>
@@ -96,9 +96,11 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		{
 			var emissive = source.EmissiveTint;
 			material.Set( "g_vR2EmissiveTint", new Vector4( emissive.R, emissive.G, emissive.B, source.AlphaModulatesEmissive ? 1 : 0 ) );
+			if ( source.Glow is { } glow )
+				SetGlow( glow );
 		}
 
-		// Where the shader samples the albedo, read from its code; the shader moves every texture but the emissive by it,
+		// Where the shader samples the albedo, read from its code; the shader moves every texture but the emissive's by it,
 		// as Facepunch's does for Titanfall 2's "Uv1" shader sets. It takes a fixed offset or a scroll rate, not both: a
 		// scrolling texture's fixed offset only shifts its phase.
 		SetUv( material, "", source.UvTransform );
@@ -151,6 +153,24 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 			material.SetFeature( "F_R2DECAL", 1 );
 		SetProbeLit( material, true );
 		return material;
+
+		void SetGlow( MaterialGlow glow )
+		{
+			var use = glow.Use;
+			SetUv( material, "Emissive", use.Uv );
+			material.Set( "g_flR2EmissiveIsLinear", glow.IsSrgb ? 0f : 1f );
+			material.Set( "g_flR2EmissiveFades", use.FadesWithBlend ? 1f : 0f );
+			if ( Get( glow.MultiplyGuid ) is not { } multiply )
+				return;
+			material.Set( "g_tEmissiveMultiply", multiply );
+			material.Set( "g_flR2EmissiveMultiplyMode", !use.Multiplies ? 0f : glow.MultiplyIsSrgb ? 2f : 1f );
+			SetUv( material, "EmissiveMultiply", use.MultiplyUv );
+			if ( use.Mask == EmissiveMask.None )
+				return;
+			material.Set( "g_vR2EmissiveMask", new Vector2( use.Mask == EmissiveMask.Red ? 2 : 1, glow.HeightFalloff ) );
+			SetUv( material, "EmissiveHeight", use.HeightUv );
+			SetUv( material, "EmissiveMask", use.MaskUv );
+		}
 
 		void SetDetail( string layer, MaterialDetail detail )
 		{

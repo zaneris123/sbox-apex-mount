@@ -175,6 +175,10 @@ public sealed class TextureAsset
 	public static (int BytesPerBlock, int BlockSize) GetFormatInfo( int formatIndex ) =>
 		formatIndex >= 0 && formatIndex < FormatInfo.Length ? FormatInfo[formatIndex] : (0, 0);
 
+	/// <summary>Whether a format is the sRGB half of its pair, which the GPU decodes as it samples.</summary>
+	public static bool IsSrgb( int formatIndex ) => (TextureFormat)formatIndex is TextureFormat.BC1_UNORM_SRGB or TextureFormat.BC2_UNORM_SRGB
+		or TextureFormat.BC3_UNORM_SRGB or TextureFormat.BC7_UNORM_SRGB or TextureFormat.R8G8B8A8_UNORM_SRGB;
+
 	public static bool CanRead( RPak.Asset asset ) =>
 		asset.TypeName == "txtr" && asset.Version == SupportedVersion && asset.HeaderSize >= SupportedHeaderSize;
 

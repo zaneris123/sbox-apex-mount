@@ -38,8 +38,14 @@ public sealed partial class DxilShader
 	/// cubemaps, lightmaps) are bound from t40 up.</summary>
 	const int MaterialRegisters = 32;
 
-	/// <summary>Pixel shader: texture register (space 0) to the (u, v) node pairs of each sample of it.</summary>
-	internal readonly Dictionary<int, List<(int U, int V)>> Samples = new();
+	/// <summary>
+	/// Pixel shader: texture register (space 0) to the (u, v) node pairs of each sample of it, and which channels the code
+	/// takes from that sample (bit 0 red to bit 3 alpha).
+	/// </summary>
+	internal readonly Dictionary<int, List<(int U, int V, int Channels)>> Samples = new();
+
+	/// <summary>A sample's channels when only its alpha is read, or only its red.</summary>
+	internal const int AlphaOnly = 8, RedOnly = 1;
 
 	/// <summary>Vertex shader: TEXCOORD output (semantic, semantic index, component) to its node.</summary>
 	internal readonly Dictionary<(string Semantic, int Index, int Component), int> Outputs = new();

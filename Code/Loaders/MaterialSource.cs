@@ -92,9 +92,18 @@ public interface IMaterialSource
 	/// <summary>The second texture layer of a blend material ("_bm"), or null.</summary>
 	MaterialLayer SecondLayer => null;
 
+	/// <summary>How the emissive is masked, or null when it's the emissive texture as it is.</summary>
+	MaterialGlow Glow => null;
+
 	/// <summary>The texture that colours the albedo, or null.</summary>
 	MaterialDetail Detail => null;
 }
+
+/// <summary>
+/// What an emissive texture is multiplied and masked by (<see cref="EmissiveUse"/>), and whether it and the multiply texture
+/// are stored as sRGB: those with a height mask in their alpha are linear.
+/// </summary>
+public sealed record MaterialGlow( ulong MultiplyGuid, EmissiveUse Use, float HeightFalloff, bool IsSrgb, bool MultiplyIsSrgb );
 
 /// <summary>
 /// A detail texture, which colours the albedo where <paramref name="Uv"/> puts it: grain at the mesh's UVs, or a map of a
@@ -133,6 +142,7 @@ internal static class MaterialSource
 		var blends = state?.Blends ?? m.IsTranslucent;
 		// What the shader set does with the uber constants, from the shaders' code (Apex's shader sets have no names).
 		var use = m.ReadShaderUse( Lookup );
+		bool IsSrgb( ulong texture ) => Lookup( texture ) is not { } t || !TextureAsset.CanRead( t.Item2 ) || TextureAsset.IsSrgb( TextureAsset.Read( t.Item1, t.Item2 ).FormatIndex );
 		// Unlit effects lay detail textures over each other in ways of their own.
 		MaterialDetail Detail( TextureRole role, TextureUvMapping? uv ) => uv is { } at && !m.IsUnlitEffect && m.GetTexture( role ) is not 0 and var texture
 			? new MaterialDetail( texture, at, m.DetailIsOverlay( role == TextureRole.Detail2 ) ) : null;
@@ -159,6 +169,8 @@ internal static class MaterialSource
 					Detail( TextureRole.Detail2, use.Detail2Uv ) )
 				: null,
 			Detail = Detail( TextureRole.Detail, use.DetailUv ),
+			Glow = m.EmissiveGuid == 0 || m.IsUnlitEffect || !m.HasUberBuffer ? null
+				: new MaterialGlow( m.EmissiveMultiplyGuid, use.Emissive, m.EmissiveHeightFalloff, IsSrgb( m.EmissiveGuid ), IsSrgb( m.EmissiveMultiplyGuid ) ),
 		};
 	}
 
@@ -180,5 +192,6 @@ internal static class MaterialSource
 		public (float Scale, float Bias)? AlphaDistanceFade { get; init; }
 		public MaterialLayer SecondLayer { get; init; }
 		public MaterialDetail Detail { get; init; }
+		public MaterialGlow Glow { get; init; }
 	}
 }

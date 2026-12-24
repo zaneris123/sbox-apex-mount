@@ -38,14 +38,17 @@ public static class ShaderUvEvaluator
 	/// <summary>
 	/// Where the pixel shader samples texture register <paramref name="register"/>, or null when it doesn't sample it,
 	/// samples it in different places, or at coordinates that aren't an affine function of the mesh UV.
+	/// <paramref name="which"/> leaves out the samples whose channels (<see cref="DxilShader.Samples"/>) it's false for.
 	/// </summary>
-	public static TextureUvMapping? Mapping( DxilShader vertex, DxilShader pixel, int register, byte[] constants )
+	public static TextureUvMapping? Mapping( DxilShader vertex, DxilShader pixel, int register, byte[] constants, Func<int, bool> which = null )
 	{
 		if ( pixel == null || !pixel.Samples.TryGetValue( register, out var samples ) || samples.Count == 0 )
 			return null;
 		TextureUvMapping? result = null;
-		foreach ( var (u, v) in samples )
+		foreach ( var (u, v, channels) in samples )
 		{
+			if ( which?.Invoke( channels ) == false )
+				continue;
 			var m = Fit( vertex, pixel, u, v, constants, Unturned ) ?? WorldFit( pixel, u, v, constants );
 			// Coordinates that turn with the object aren't the mesh UV's.
 			if ( m is { World: false } && Array.IndexOf( pixel.Kinds, DxilShader.Kind.ObjectMatrix ) >= 0

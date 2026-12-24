@@ -106,7 +106,25 @@ public enum LayerBlendMode
 /// <param name="Detail2Uv">Where the second layer's detail texture is sampled, as <paramref name="AlbedoUv"/>.</param>
 public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, bool AlphaEdgeFade, bool AlphaDistanceFade, bool AlphaModulatesEmissive,
 	LayerBlendMode LayerBlend = LayerBlendMode.None, TextureUvMapping? Albedo2Uv = null, TextureUvMapping? LayerBlendUv = null, bool BlendsToClear = false,
-	TextureUvMapping? DetailUv = null, TextureUvMapping? Detail2Uv = null );
+	TextureUvMapping? DetailUv = null, TextureUvMapping? Detail2Uv = null, EmissiveUse Emissive = default );
+
+/// <summary>
+/// What a pixel shader makes of the emissive: <c>emissive.rgb * tint * multiply.rgb</c>, and where it has a height mask times
+/// <c>saturate((emissive.a - low) / (high - low))</c>, low and high being <c>saturate(1 - multiply.a -+ falloff)</c>. Each of
+/// the four reads has UVs of its own; those that can't be told are taken as the mesh's.
+/// </summary>
+/// <param name="Uv">Where the emissive colour is sampled.</param>
+/// <param name="Multiplies">The emissive multiply texture's colour is a factor.</param>
+/// <param name="MultiplyUv">Where that's sampled.</param>
+/// <param name="Mask">The height mask, and which channel of the multiply texture it takes: a one-channel texture has only that.</param>
+/// <param name="HeightUv">Where the emissive's alpha is sampled for the mask.</param>
+/// <param name="MaskUv">Where the multiply texture is sampled for the mask.</param>
+/// <param name="FadesWithBlend">The second layer covers the first one's emissive, having none of its own.</param>
+public readonly record struct EmissiveUse( TextureUvMapping Uv, bool Multiplies, TextureUvMapping MultiplyUv, EmissiveMask Mask,
+	TextureUvMapping HeightUv, TextureUvMapping MaskUv, bool FadesWithBlend );
+
+/// <summary>Where an emissive's height mask is in its multiply texture (<see cref="EmissiveUse"/>).</summary>
+public enum EmissiveMask { None, Alpha, Red }
 
 /// <summary>
 /// A matl asset (version 23, header size 0xC8).
@@ -317,6 +335,9 @@ public sealed class MaterialAsset
 	public ulong AmbientOcclusionGuid => GetTexture( TextureRole.AmbientOcclusion );
 	/// <summary>Cavity, BC4. High confidence: <c>cavityTexture</c>, usage 26. Visually confirmed.</summary>
 	public ulong CavityGuid => GetTexture( TextureRole.Cavity );
+	/// <summary>What the emissive is multiplied by, and its height mask (<see cref="EmissiveUse"/>). High confidence:
+	/// <c>emissiveMultiplyTexture</c>, usage 22 or 24.</summary>
+	public ulong EmissiveMultiplyGuid => GetTexture( TextureRole.EmissiveMultiply );
 	/// <summary>Opacity/alpha mask, BC4 (mostly). High confidence on the name (<c>opacityMultiplyTexture</c>, usage 5);
 	/// visually an alpha mask on an fx material.</summary>
 	public ulong OpacityGuid => GetTexture( TextureRole.OpacityMultiply );
@@ -472,6 +493,9 @@ public sealed class MaterialAsset
 	public (float R, float G, float B) AlbedoTint => HasUberBuffer ? (F( 0x164 ), F( 0x168 ), F( 0x16C )) : (1f, 1f, 1f);
 	/// <summary>Emissive tint, yzw of c_depthBlendScalarAndL0_emissiveTint (0x174). Often 0 or HDR (> 1).</summary>
 	public (float R, float G, float B) EmissiveTint => HasUberBuffer ? (F( 0x174 ), F( 0x178 ), F( 0x17C )) : (0f, 0f, 0f);
+	const int EmissiveHeightFalloffOffset = 0x1D8;
+	/// <summary>c_L0_emissiveHeightFalloff (0x1D8): how soft the edge of the emissive's height mask is.</summary>
+	public float EmissiveHeightFalloff => F( EmissiveHeightFalloffOffset );
 	/// <summary>The second layer's linear albedo tint, yzw of c_L0_perfGlossAndL1_albedoTint (0x194). (1,1,1) by default.</summary>
 	public (float R, float G, float B) AlbedoTint2 => HasUberBuffer ? (F( 0x194 ), F( 0x198 ), F( 0x19C )) : (1f, 1f, 1f);
 
@@ -516,6 +540,24 @@ public sealed class MaterialAsset
 			layered ? Uv( TextureRole.LayerBlend ) : null,
 			layered && !secondLayer,
 			Uv( TextureRole.Detail ),
-			secondLayer ? Uv( TextureRole.Detail2 ) : null );
+			secondLayer ? Uv( TextureRole.Detail2 ) : null,
+			ReadEmissiveUse( vertex, pixel, secondLayer && GetTexture( TextureRole.Emissive2 ) == 0 ) );
+	}
+
+	EmissiveUse ReadEmissiveUse( DxilShader vertex, DxilShader pixel, bool fadesWithBlend )
+	{
+		int emissive = GetSlot( TextureRole.Emissive ), multiply = GetSlot( TextureRole.EmissiveMultiply );
+		bool Samples( int slot, Func<int, bool> which ) => slot >= 0 && pixel.Samples.TryGetValue( slot, out var samples ) && samples.Exists( s => which( s.Channels ) );
+		TextureUvMapping Uv( int slot, Func<int, bool> which ) =>
+			(slot < 0 ? null : ShaderUvEvaluator.Mapping( vertex, pixel, slot, ConstantBuffer, which )) ?? TextureUvMapping.Identity;
+		static bool Alpha( int channels ) => channels == DxilShader.AlphaOnly;
+		static bool Red( int channels ) => channels == DxilShader.RedOnly;
+		static bool Color( int channels ) => (channels & 7) != 0;
+
+		var mask = !pixel.UberOffsetsRead.Contains( EmissiveHeightFalloffOffset ) || !Samples( emissive, Alpha ) ? EmissiveMask.None
+			: Samples( multiply, Alpha ) ? EmissiveMask.Alpha : Samples( multiply, Red ) ? EmissiveMask.Red : EmissiveMask.None;
+		var multiplies = mask != EmissiveMask.Red && Samples( multiply, Color );
+		return new EmissiveUse( Uv( emissive, Color ), multiplies, Uv( multiply, Color ), mask, Uv( emissive, Alpha ),
+			Uv( multiply, mask == EmissiveMask.Red ? Red : Alpha ), fadesWithBlend );
 	}
 }

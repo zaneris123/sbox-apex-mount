@@ -54,6 +54,9 @@ public struct ApexModel : ISurface
 	[Srgb( false )] Texture2D Occlusion2;
 	[Srgb( false )] Texture2D LayerBlend;
 
+	// What the emissive is multiplied by, and the height mask that cuts it off with the emissive's alpha. Its bytes: linear or sRGB
+	[Srgb( false )] Texture2D EmissiveMultiply;
+
 	// What colours each layer's albedo: fine grain, or a map of a region's colours seen from above
 	[Srgb( false )] Texture2D Detail;
 	[Srgb( false )] Texture2D Detail2;
@@ -104,6 +107,22 @@ public struct ApexModel : ISurface
 	float4 R2BlendUvRotScale = float4( 1, 0, 0, 1 );       // where the blend mask is sampled, as R2Uv*
 	float3 R2BlendUvTranslate;
 	float R2BlendWorldUv;
+	float R2EmissiveIsLinear;                              // 1: the emissive texture isn't sRGB
+	float R2EmissiveFades;                                 // 1: the second layer covers it
+	float4 R2EmissiveUvRotScale = float4( 1, 0, 0, 1 );    // where the emissive is sampled, as R2Uv*
+	float3 R2EmissiveUvTranslate;
+	float R2EmissiveWorldUv;
+	float R2EmissiveMultiplyMode;                          // 0 none, 1 linear, 2 sRGB
+	float4 R2EmissiveMultiplyUvRotScale = float4( 1, 0, 0, 1 );
+	float3 R2EmissiveMultiplyUvTranslate;
+	float R2EmissiveMultiplyWorldUv;
+	float2 R2EmissiveMask;                                 // 0 none, 1 the multiply texture's alpha, 2 its red; c_L0_emissiveHeightFalloff
+	float4 R2EmissiveHeightUvRotScale = float4( 1, 0, 0, 1 );  // where the emissive's alpha is sampled for the mask
+	float3 R2EmissiveHeightUvTranslate;
+	float R2EmissiveHeightWorldUv;
+	float4 R2EmissiveMaskUvRotScale = float4( 1, 0, 0, 1 );    // where the multiply texture is
+	float3 R2EmissiveMaskUvTranslate;
+	float R2EmissiveMaskWorldUv;
 	float R2DetailMode;                                    // 0 none, 1 twice a factor of the albedo, 2 an overlay on it
 	float4 R2DetailUvRotScale = float4( 1, 0, 0, 1 );      // where the detail texture is sampled, as R2Uv*
 	float3 R2DetailUvTranslate;
@@ -165,6 +184,29 @@ public struct ApexModel : ISurface
 		return overlaid * overlaid;
 	}
 
+	// The emissive, as the game's shaders do it (EmissiveUse in MaterialAsset.cs)
+	float3 Glow( SurfaceInput<Varyings> i )
+	{
+		float3 glow = i.Sample( Emissive, MapUv( i, R2EmissiveUvRotScale, R2EmissiveUvTranslate, R2EmissiveWorldUv ) ).rgb;
+		if ( R2EmissiveIsLinear > 0.5 )
+			glow = SrgbLinearToGamma( glow );
+		glow *= R2EmissiveTint.rgb;
+		if ( R2EmissiveMultiplyMode > 0.5 )
+		{
+			float3 factor = i.Sample( EmissiveMultiply, MapUv( i, R2EmissiveMultiplyUvRotScale, R2EmissiveMultiplyUvTranslate, R2EmissiveMultiplyWorldUv ) ).rgb;
+			glow *= R2EmissiveMultiplyMode > 1.5 ? SrgbGammaToLinear( factor ) : factor;
+		}
+		if ( R2EmissiveMask.x > 0.5 )
+		{
+			float height = i.Sample( Emissive, MapUv( i, R2EmissiveHeightUvRotScale, R2EmissiveHeightUvTranslate, R2EmissiveHeightWorldUv ) ).a;
+			float4 mask = i.Sample( EmissiveMultiply, MapUv( i, R2EmissiveMaskUvRotScale, R2EmissiveMaskUvTranslate, R2EmissiveMaskWorldUv ) );
+			float level = 1.0 - ( R2EmissiveMask.x > 1.5 ? mask.r : mask.a );
+			float low = saturate( level - R2EmissiveMask.y );
+			glow *= saturate( ( height - low ) / ( saturate( level + R2EmissiveMask.y ) + 1e-4 - low ) );
+		}
+		return glow;
+	}
+
 	// How much of the second layer shows, by the game's shaders' blend: a the vertex alpha or z-up strength, mask the blend
 	// texture
 	float LayerAmount( float a, float mask )
@@ -181,7 +223,7 @@ public struct ApexModel : ISurface
 	ApexRead Read( SurfaceInput<Varyings> i )
 	{
 		ApexRead r;
-		// The material's UV transform; the emissive texture keeps the mesh's UVs
+		// The material's UV transform; the emissive has its own
 		r.Uv = MapUv( i, R2UvRotScale, R2UvTranslate, R2WorldUv );
 		float4 color = i.Sample( Color, r.Uv );
 		color.rgb = Detailed( i, color.rgb, Detail, R2DetailMode, R2DetailUvRotScale, R2DetailUvTranslate, R2DetailWorldUv ) * R2AlbedoTint.rgb;
@@ -190,6 +232,8 @@ public struct ApexModel : ISurface
 		float3 specular = i.Sample( Specular, r.Uv ).rgb;
 		r.Occlusion = i.Sample( Occlusion, r.Uv ).r * i.Sample( Cavity, r.Uv ).r;
 		r.Normal = WorldNormal( i, xy, R2UvRotScale, R2WorldUv );
+
+		r.Emissive = Glow( i );
 
 		// Blend materials mix a second layer over the first, every texture alike, or fade the first out
 		float shown = saturate( i.Varyings.Color.a );
@@ -212,8 +256,9 @@ public struct ApexModel : ISurface
 			specular = lerp( specular, i.Sample( Specular2, uv2 ).rgb, blend );
 			r.Occlusion = lerp( r.Occlusion, i.Sample( Occlusion2, uv2 ).r, blend );
 			r.Normal = normalize( lerp( r.Normal, normal2, blend ) );
+			if ( R2EmissiveFades > 0.5 )
+				r.Emissive *= 1.0 - blend;
 		}
-		r.Emissive = i.Sample( Emissive, i.Uv ).rgb * R2EmissiveTint.rgb;
 		float opacity = ( UseColorAlpha > 0.5 ? color.a : 1.0 ) * i.Sample( Opacity, r.Uv ).r * R2AlbedoTint.a;
 		// A blended surface fades by its mesh's vertex alpha (the world's overlays) or its blend mask; opaque and cut-out ones
 		// don't

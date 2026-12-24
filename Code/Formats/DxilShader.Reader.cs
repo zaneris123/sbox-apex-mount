@@ -544,11 +544,14 @@ partial class DxilShader
 			bool IsCamera( int handle ) => handles.TryGetValue( handle, out var h ) && h.Class == 2 && h.Name == "CBufCommonPerCamera";
 
 			// Roots: sample coordinates (pixel shaders) and outputs (vertex shaders); uber constant reads.
-			var samples = new List<(int Register, int U, int V)>();
+			var samples = new List<(int Register, int U, int V, int Value)>();
+			var channels = new Dictionary<int, int>();
 			var stores = new List<((string, int, int) Key, int Value)>();
 			for ( var i = 0; i < _values.Count; i++ )
 			{
 				var v = _values[i];
+				if ( v.Code == 26 )
+					channels[v.Operands[0]] = channels.GetValueOrDefault( v.Operands[0] ) | 1 << v.Sub;
 				if ( v.Code == 26 && v.Operands[0] is var agg && agg >= 0 && agg < _values.Count && _values[agg] is { } load
 					&& IsDxOp( load ) && OpCode( load ) == 59 && IsUber( load.Operands[1] ) && ConstArg( load, 2 ) is long row )
 					shader.UberOffsetsRead.Add( (int)row * 16 + v.Sub * 4 );
@@ -558,7 +561,7 @@ partial class DxilShader
 				// Sample, SampleBias, SampleLevel, SampleGrad, SampleCmp, SampleCmpLevelZero: (srv, sampler, coord0, coord1, ...).
 				if ( op is >= 60 and <= 65 && v.Operands.Length > 4 && handles.TryGetValue( v.Operands[1], out var srv ) && srv.Class == 0 && srv.Space == 0
 					&& srv.Register < MaterialRegisters )
-					samples.Add( (srv.Register, v.Operands[3], v.Operands[4]) );
+					samples.Add( (srv.Register, v.Operands[3], v.Operands[4], i) );
 			}
 			// The z-up blend's (normal.z - c_zUpBlendingMin): does the normal come from a texture?
 			bool IsZUpMin( int id ) => id >= 0 && id < _values.Count && _values[id] is { Code: 26, Sub: 3 } e && e.Operands[0] is var row && row >= 0
@@ -718,8 +721,8 @@ partial class DxilShader
 			foreach ( var s in samples )
 			{
 				if ( !shader.Samples.TryGetValue( s.Register, out var list ) )
-					shader.Samples[s.Register] = list = new List<(int, int)>();
-				list.Add( (Map( s.U ), Map( s.V )) );
+					shader.Samples[s.Register] = list = new List<(int, int, int)>();
+				list.Add( (Map( s.U ), Map( s.V ), channels.GetValueOrDefault( s.Value )) );
 			}
 			foreach ( var s in stores )
 				shader.Outputs[s.Key] = Map( s.Value );
