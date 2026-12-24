@@ -35,6 +35,8 @@ public sealed class UiImageAsset
 	public const int SupportedVersion = 2;
 	const int HeaderSize = 0x40, DataSize = 0x40;
 
+	/// <summary>The widest and highest a texture can be.</summary>
+	const int MaxSize = 16384;
 	const int TileSize = 32, TileStep = TileSize - 1, TileBlocks = 64;
 	const int Bc1Tile = 0x40, Bc7Tile = 0x41, CopiedTile = 0xC0;
 
@@ -83,7 +85,7 @@ public sealed class UiImageAsset
 		_smallWidth = BinaryPrimitives.ReadUInt16LittleEndian( data[0x24..] );
 		_smallHeight = BinaryPrimitives.ReadUInt16LittleEndian( data[0x26..] );
 		var (left, top) = (-BinaryPrimitives.ReadSingleLittleEndian( header[0x20..] ) * Width, -BinaryPrimitives.ReadSingleLittleEndian( header[0x24..] ) * Height);
-		if ( Width == 0 || Height == 0 || _partWidth == 0 || _partHeight == 0 || _smallWidth == 0 || _smallHeight == 0
+		if ( Width is 0 or > MaxSize || Height is 0 or > MaxSize || _partWidth == 0 || _partHeight == 0 || _smallWidth == 0 || _smallHeight == 0
 			|| !(left > -1 && top > -1 && left + _partWidth < Width + 1 && top + _partHeight < Height + 1) )
 			throw new InvalidDataException( $"{pak.Name} {asset.Guid:X16}: the image has an invalid size." );
 		(_left, _top) = ((int)MathF.Round( left ), (int)MathF.Round( top ));
