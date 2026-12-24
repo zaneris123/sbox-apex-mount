@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using ApexMount.Formats;
 
 namespace ApexMount;
@@ -23,27 +24,38 @@ partial class MapLoader
 	{
 		public readonly Dictionary<(byte A, byte B), TerrainMesh> Drawn = [];
 		public readonly TerrainMesh Solid = new();
+		/// <summary>The corners of what's solid, for its collision.</summary>
+		public Vector3[] SolidPoints;
 	}
 
 	sealed class TerrainMesh
 	{
-		readonly Dictionary<(int X, int Y), int> _indexOf = [];
+		/// <summary>Vertices by corner, its y in the high half.</summary>
+		readonly Dictionary<int, int> _indexOf = [];
 		public readonly List<Vertex> Vertices = [];
 		public readonly List<int> Indices = [];
+		public BBox Bounds;
 
-		/// <summary>A quad from its corners, counter-clockwise seen from above.</summary>
-		public void AddQuad( ReadOnlySpan<(int X, int Y)> corners, ReadOnlySpan<Vertex> vertices )
+		/// <summary>The vertex already made for a corner, or -1.</summary>
+		public int Find( (int X, int Y) corner ) => _indexOf.TryGetValue( corner.Y << 16 | corner.X, out var index ) ? index : -1;
+
+		public int Add( (int X, int Y) corner, in Vertex vertex )
 		{
-			Span<int> index = stackalloc int[4];
-			for ( var i = 0; i < 4; i++ )
-			{
-				if ( !_indexOf.TryGetValue( corners[i], out index[i] ) )
-				{
-					_indexOf[corners[i]] = index[i] = Vertices.Count;
-					Vertices.Add( vertices[i] );
-				}
-			}
-			Indices.AddRange( [index[0], index[1], index[2], index[0], index[2], index[3]] );
+			var index = Vertices.Count;
+			_indexOf[corner.Y << 16 | corner.X] = index;
+			Vertices.Add( vertex );
+			return index;
+		}
+
+		/// <summary>A quad from its corners' vertices, counter-clockwise seen from above.</summary>
+		public void AddQuad( ReadOnlySpan<int> index )
+		{
+			Indices.Add( index[0] );
+			Indices.Add( index[1] );
+			Indices.Add( index[2] );
+			Indices.Add( index[0] );
+			Indices.Add( index[2] );
+			Indices.Add( index[3] );
 		}
 	}
 
@@ -52,7 +64,7 @@ partial class MapLoader
 		if ( bsp is null )
 			return;
 		using var measure = LoadStats.Measure( "terrain (wall)" );
-		if ( bsp.ReadTerrain() is not { } terrain )
+		if ( bsp.ReadTerrain( ( from, to, body ) => Sandbox.Utility.Parallel.For( from, to, body ) ) is not { } terrain )
 			return;
 		var pak = Host.GetPak( PakName );
 		var ground = new TerrainGround( terrain, ReadTerrainLayers( pak ) );
@@ -95,14 +107,13 @@ partial class MapLoader
 			var material = materials.Get( a, b );
 			used.Add( material );
 			var mesh = new Mesh( material );
-			var vertices = drawn.Vertices.ToArray();
-			mesh.CreateVertexBuffer( vertices.Length, vertices.AsSpan() );
-			mesh.CreateIndexBuffer( drawn.Indices.Count, drawn.Indices.ToArray().AsSpan() );
-			mesh.Bounds = BBox.FromPoints( vertices.Select( v => v.Position ) );
+			mesh.CreateVertexBuffer( drawn.Vertices.Count, CollectionsMarshal.AsSpan( drawn.Vertices ) );
+			mesh.CreateIndexBuffer( drawn.Indices.Count, CollectionsMarshal.AsSpan( drawn.Indices ) );
+			mesh.Bounds = drawn.Bounds;
 			builder.AddMesh( mesh );
 		}
 		if ( solid )
-			builder.AddCollisionMesh( part.Solid.Vertices.Select( v => v.Position ).ToArray().AsSpan(), part.Solid.Indices.ToArray().AsSpan() );
+			builder.AddCollisionMesh( part.SolidPoints.AsSpan(), CollectionsMarshal.AsSpan( part.Solid.Indices ) );
 		var model = ModelLoader.KeepMaterials( builder.Create(), used );
 		_models.Add( model );
 

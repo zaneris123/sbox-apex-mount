@@ -94,26 +94,79 @@ partial class MapLoader
 			return false;
 		}
 
+		/// <summary>How much of each layer the four corners of a quad have, and all of them together.</summary>
+		sealed class LayerShares
+		{
+			readonly float[] _corners = new float[4 * 256], _total = new float[256];
+			/// <summary>A bit for each layer that has a share: only those are looked at and cleared, not all 256.</summary>
+			readonly ulong[] _used = new ulong[4];
+
+			public float Of( int corner, int layer ) => _corners[corner * 256 + layer];
+
+			public void Clear()
+			{
+				for ( var layer = Next( 0 ); layer < 256; layer = Next( layer + 1 ) )
+				{
+					_total[layer] = 0;
+					for ( var corner = 0; corner < 4; corner++ )
+						_corners[corner * 256 + layer] = 0;
+				}
+				Array.Clear( _used );
+			}
+
+			public void Add( int corner, int layer, float share )
+			{
+				_corners[corner * 256 + layer] += share;
+				_total[layer] += share;
+				_used[layer >> 6] |= 1UL << (layer & 63);
+			}
+
+			/// <summary>The first layer from this one up that has a share, or 256.</summary>
+			int Next( int layer )
+			{
+				for ( ; layer < 256; layer = (layer | 63) + 1 )
+					if ( _used[layer >> 6] >> (layer & 63) is var rest and not 0 )
+						return layer + System.Numerics.BitOperations.TrailingZeroCount( rest );
+				return 256;
+			}
+
+			/// <summary>The two layers with the largest shares; the same one twice when there's only one.</summary>
+			public (int First, int Second) Largest()
+			{
+				int first = 0, second = -1;
+				for ( var i = Next( 1 ); i < 256; i = Next( i + 1 ) )
+					if ( _total[i] > _total[first] ) (first, second) = (i, first);
+					else if ( second < 0 || _total[i] > _total[second] ) second = i;
+				return (first, second < 0 || _total[second] <= 0 ? first : second);
+			}
+		}
+
 		public TerrainPart Build( int x0, int y0 )
 		{
 			var part = new TerrainPart();
+			var shares = new LayerShares();
 			for ( var y = y0; y < Math.Min( y0 + TerrainChunk, _blocks * TerrainBlock ); y += TerrainBlock )
 				for ( var x = x0; x < Math.Min( x0 + TerrainChunk, _blocks * TerrainBlock ); x += TerrainBlock )
 				{
-					AddBlock( part, x, y, _solidStep, false );
-					AddBlock( part, x, y, _drawnStep, true );
+					AddBlock( part, x, y, _solidStep, null );
+					AddBlock( part, x, y, _drawnStep, shares );
 				}
+			// Done here rather than when it's placed, which is one part at a time on the loading thread.
+			foreach ( var mesh in part.Drawn.Values )
+				mesh.Bounds = BBox.FromPoints( mesh.Vertices.Select( v => v.Position ) );
+			part.SolidPoints = part.Solid.Vertices.Select( v => v.Position ).ToArray();
 			return part;
 		}
 
-		void AddBlock( TerrainPart part, int x0, int y0, byte[] steps, bool drawn )
+		/// <param name="shares">Null for what's solid, else it's drawn and this is room to work out its layers in.</param>
+		void AddBlock( TerrainPart part, int x0, int y0, byte[] steps, LayerShares shares )
 		{
 			int step = steps[y0 / TerrainBlock * _blocks + x0 / TerrainBlock];
 			if ( step == 0 )
 				return;
 			Span<(int X, int Y)> corners = stackalloc (int, int)[4];
-			Span<Vertex> vertices = new Vertex[4];
-			Span<float> weights = stackalloc float[4 * 256];
+			Span<float> heights = stackalloc float[4];
+			Span<int> index = stackalloc int[4];
 			for ( var y = y0; y < y0 + TerrainBlock; y += step )
 				for ( var x = x0; x < x0 + TerrainBlock; x += step )
 				{
@@ -124,22 +177,36 @@ partial class MapLoader
 					var whole = true;
 					for ( var i = 0; i < 4 && whole; i++ )
 					{
-						var z = Height( corners[i].X, corners[i].Y, steps );
-						whole = !float.IsNaN( z );
-						vertices[i].Position = new Vector3( _terrain.Origin.X + corners[i].X * _terrain.CellX, _terrain.Origin.Y + corners[i].Y * _terrain.CellY, z );
+						heights[i] = Height( corners[i].X, corners[i].Y, steps );
+						whole = !float.IsNaN( heights[i] );
 					}
 					if ( !whole )
 						continue;
-					if ( !drawn )
-						part.Solid.AddQuad( corners, vertices );
-					else if ( PickLayers( corners, step, weights, out var a, out var b ) )
+
+					byte a = 0, b = 0;
+					var mesh = part.Solid;
+					if ( shares is not null )
 					{
-						for ( var i = 0; i < 4; i++ )
-							Dress( ref vertices[i], corners[i], a == b ? 0 : weights[i * 256 + b] / MathF.Max( weights[i * 256 + a] + weights[i * 256 + b], 1e-6f ) );
-						if ( !part.Drawn.TryGetValue( (a, b), out var mesh ) )
+						if ( !PickLayers( corners, step, shares, out a, out b ) )
+							continue;
+						if ( !part.Drawn.TryGetValue( (a, b), out mesh ) )
 							part.Drawn[(a, b)] = mesh = new TerrainMesh();
-						mesh.AddQuad( corners, vertices );
 					}
+					for ( var i = 0; i < 4; i++ )
+					{
+						// The quads around a corner share its vertex
+						index[i] = mesh.Find( corners[i] );
+						if ( index[i] >= 0 )
+							continue;
+						var vertex = new Vertex
+						{
+							Position = new Vector3( _terrain.Origin.X + corners[i].X * _terrain.CellX, _terrain.Origin.Y + corners[i].Y * _terrain.CellY, heights[i] ),
+						};
+						if ( shares is not null )
+							Dress( ref vertex, corners[i], a == b ? 0 : shares.Of( i, b ) / MathF.Max( shares.Of( i, a ) + shares.Of( i, b ), 1e-6f ) );
+						index[i] = mesh.Add( corners[i], vertex );
+					}
+					mesh.AddQuad( index );
 				}
 		}
 
@@ -161,10 +228,10 @@ partial class MapLoader
 
 		/// <summary>
 		/// The two layers a quad shows most of, in number order, with each corner's share of every layer in
-		/// <paramref name="weights"/> (256 a corner). False when it isn't drawn. The game's own weights are in a texture whose
+		/// <paramref name="shares"/>. False when it isn't drawn. The game's own weights are in a texture whose
 		/// order isn't known, so a corner takes its share from the cells around it.
 		/// </summary>
-		bool PickLayers( ReadOnlySpan<(int X, int Y)> corners, int step, Span<float> weights, out byte a, out byte b )
+		bool PickLayers( ReadOnlySpan<(int X, int Y)> corners, int step, LayerShares shares, out byte a, out byte b )
 		{
 			a = b = 0;
 			if ( _layers is null )
@@ -177,25 +244,15 @@ partial class MapLoader
 			if ( !drawn )
 				return false;
 
-			weights.Clear();
-			Span<float> total = stackalloc float[256];
-			total.Clear();
+			shares.Clear();
 			for ( var i = 0; i < 4; i++ )
 				for ( var cell = 0; cell < 4; cell++ )
 				{
 					var count = _layers.Read( corners[i].X - (cell & 1), corners[i].Y - (cell >> 1), layers );
 					for ( var k = 0; k < count; k++ )
-					{
-						weights[i * 256 + layers[k]] += 1f / count;
-						total[layers[k]] += 1f / count;
-					}
+						shares.Add( i, layers[k], 1f / count );
 				}
-			int first = 0, second = -1;
-			for ( var i = 1; i < 256; i++ )
-				if ( total[i] > total[first] ) (first, second) = (i, first);
-				else if ( total[i] > 0 && (second < 0 || total[i] > total[second]) ) second = i;
-			if ( second < 0 || total[second] <= 0 )
-				second = first;
+			var (first, second) = shares.Largest();
 			(a, b) = ((byte)Math.Min( first, second ), (byte)Math.Max( first, second ));
 			return true;
 		}

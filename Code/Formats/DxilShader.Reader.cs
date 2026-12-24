@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -52,15 +53,26 @@ partial class DxilShader
 
 		ulong Fixed( int n )
 		{
-			ulong v = 0;
-			for ( var i = 0; i < n; i++, _pos++ )
+			if ( n == 0 )
+				return 0;
+			if ( n is < 0 or > 64 || ( _pos + n + 7 ) >> 3 > _b.Length )
+				throw new InvalidDataException( "bitcode: read past end" );
+			var at = (int)( _pos >> 3 );
+			var shift = (int)( _pos & 7 );
+			_pos += n;
+			ulong v;
+			if ( at + 8 <= _b.Length )
+				v = BinaryPrimitives.ReadUInt64LittleEndian( _b.AsSpan( at, 8 ) );
+			else
 			{
-				var byteIndex = (int)( _pos >> 3 );
-				if ( byteIndex >= _b.Length )
-					throw new InvalidDataException( "bitcode: read past end" );
-				v |= (ulong)( ( _b[byteIndex] >> (int)( _pos & 7 ) ) & 1 ) << i;
+				v = 0;
+				for ( var i = at; i < _b.Length; i++ )
+					v |= (ulong)_b[i] << ( ( i - at ) * 8 );
 			}
-			return v;
+			v >>= shift;
+			if ( shift + n > 64 ) // the last bits are in a ninth byte
+				v |= (ulong)_b[at + 8] << ( 64 - shift );
+			return n == 64 ? v : v & ( ( 1UL << n ) - 1 );
 		}
 
 		ulong Vbr( int n )
@@ -201,7 +213,16 @@ partial class DxilShader
 			if ( id - 4 >= abbrevs.Count )
 				throw new InvalidDataException( "bitcode: unknown abbreviation" );
 			var abbrev = abbrevs[id - 4];
+			// The record's first value is its code, the others its fields.
+			var recordCode = -1L;
 			var all = new List<ulong>();
+			void Take( ulong value )
+			{
+				if ( recordCode < 0 )
+					recordCode = (uint)value;
+				else
+					all.Add( value );
+			}
 			for ( var i = 0; i < abbrev.Length; i++ )
 			{
 				var op = abbrev[i];
@@ -210,22 +231,22 @@ partial class DxilShader
 					var n = (int)Vbr( 6 );
 					var element = abbrev[++i];
 					for ( var k = 0; k < n; k++ )
-						all.Add( ReadScalar( element ) );
+						Take( ReadScalar( element ) );
 				}
 				else if ( op.Kind == 5 )
 				{
 					var n = (int)Vbr( 6 );
 					Align32();
 					for ( var k = 0; k < n; k++ )
-						all.Add( Fixed( 8 ) );
+						Take( Fixed( 8 ) );
 					Align32();
 				}
 				else
-					all.Add( ReadScalar( op ) );
+					Take( ReadScalar( op ) );
 			}
-			var c = (int)all[0];
-			all.RemoveAt( 0 );
-			return (c, all);
+			if ( recordCode < 0 )
+				throw new InvalidDataException( "bitcode: a record without a code" );
+			return ((int)recordCode, all);
 		}
 
 		ulong ReadScalar( Op op ) => op.Kind switch

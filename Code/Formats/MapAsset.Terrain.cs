@@ -25,9 +25,12 @@ public sealed partial class MapAsset
 	/// <param name="Heights">By y, then x; NaN where there is no terrain.</param>
 	public sealed record Terrain( System.Numerics.Vector3 Origin, float CellX, float CellY, int Size, float[] Heights );
 
-	/// <summary>The map's terrain, or null when it has none.</summary>
-	public Terrain ReadTerrain()
+	/// <summary>The map's terrain, or null when it has none, read with <paramref name="parallelFor"/> (from, to, body).</summary>
+	public Terrain ReadTerrain( Action<int, int, Action<int>> parallelFor )
 	{
+		int[] lumps = [LumpCollisionNodes, LumpCollisionLeaves, LumpTerrainHeights];
+		if ( TryGetLump( LumpTerrain, out _ ) )
+			parallelFor( 0, lumps.Length, i => TryGetLump( lumps[i], out _ ) );
 		if ( !TryGetLump( LumpTerrain, out var header ) || header.Length < TerrainHeaderSize || !TryGetLump( LumpTerrainHeights, out var samples ) )
 			return null;
 		int size = BinaryPrimitives.ReadUInt16LittleEndian( header.AsSpan( 24 ) ), height = BinaryPrimitives.ReadUInt16LittleEndian( header.AsSpan( 26 ) );
@@ -40,11 +43,16 @@ public sealed partial class MapAsset
 		var tiles = FindTerrainTiles( GetLump( LumpCollisionNodes ), leaves );
 		// Finer tiles first, so where two meet the edge follows the coarser one's straight line and leaves no crack.
 		tiles.Sort( ( a, b ) => leaves[a + 7].CompareTo( leaves[b + 7] ) );
-		foreach ( var tile in tiles )
-			AddTerrainTile( terrain, leaves.AsSpan( tile ), samples );
+		// Each band of rows takes the tiles in that order, so the bands can be filled side by side.
+		const int Band = 256;
+		parallelFor( 0, size / Band + 1, band =>
+		{
+			foreach ( var tile in tiles )
+				AddTerrainTile( terrain, leaves.AsSpan( tile ), samples, band * Band, (band + 1) * Band );
+		} );
 
 		lock ( _lock )
-			foreach ( var id in new[] { LumpCollisionNodes, LumpCollisionLeaves, LumpTerrainHeights } )
+			foreach ( var id in lumps )
 				_cache.Remove( id );
 		return terrain;
 	}
@@ -96,7 +104,8 @@ public sealed partial class MapAsset
 		return tiles;
 	}
 
-	void AddTerrainTile( Terrain terrain, ReadOnlySpan<byte> tile, byte[] samples )
+	/// <summary>Fills in a tile's heights, those in rows [<paramref name="firstRow"/>, <paramref name="endRow"/>) of the terrain.</summary>
+	void AddTerrainTile( Terrain terrain, ReadOnlySpan<byte> tile, byte[] samples, int firstRow, int endRow )
 	{
 		int x = BinaryPrimitives.ReadUInt16LittleEndian( tile ), y = BinaryPrimitives.ReadUInt16LittleEndian( tile[2..] );
 		int width = tile[4], height = tile[5], step = tile[7];
@@ -107,7 +116,7 @@ public sealed partial class MapAsset
 		int columns = (width - 1) / step + 1, rows = (height - 1) / step + 1;
 		var data = samples.AsSpan( offset, columns * rows );
 		float At( ReadOnlySpan<byte> d, int c, int r ) => d[r * columns + c] is var s and not 0 ? bottom + (s - 1) * scale : float.NaN;
-		for ( var row = 0; row < height; row++ )
+		for ( var row = Math.Max( 0, firstRow - y ); row < Math.Min( height, endRow - y ); row++ )
 		{
 			var r = Math.Min( row / step, rows - 2 );
 			var v = (row - r * step) / (float)step;
