@@ -56,6 +56,8 @@ were tested, and there will be rough edges.
   distance. Those that Apex's scripts start are placed too, but not enabled.
   A map with open water has its sea, waves and foam included. Each `water_body` is a `MapEntity` tagged "water" at the
   water's height, and each `water_wave_volume` a trigger; swimming is up to the game.
+  The areas with a wind of their own are trigger colliders tagged `wind`, with their direction, speed and priority as
+  `MapEntity` data (`Code/Loaders/MapLoader.Wind.cs` says what each value means). Nothing moves in the wind by itself.
   Doors, ziplines, damage and so on are game code, left to whoever uses the map. Map scenes keep s&box's generated navmesh but without its
   automatic jump and drop links: a battle royale map makes tens of thousands, which stall the editor. Turn the
   scene's navmesh GenerateLinks setting on to have them.
