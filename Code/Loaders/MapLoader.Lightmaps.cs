@@ -19,6 +19,9 @@ partial class MapLoader
 	/// <summary>Each page's textures, made when a world mesh first uses the page.</summary>
 	LightmapTextures[] _lightmapTextures;
 
+	/// <summary>How much of its sky light the game uses in its current lighting (mat_new_sky_ambient_adjustment).</summary>
+	const float SkyAmbientAdjustment = 0.65f;
+
 	/// <summary>The sky's colour, scaled like the lightmaps by the shader's LightmapScale.</summary>
 	Vector3 _skyLightColor;
 
@@ -224,7 +227,7 @@ partial class MapLoader
 		return Texture.Create( page.Width, page.Height, ImageFormat.RGBA16161616F ).WithName( name ).WithData( data ).WithStaticUsage().Finish();
 	}
 
-	/// <summary>The sky's colour: the brightest sky-ambient world light (Titanfall 2 maps also have a dim one for their 3D skybox).</summary>
+	/// <summary>The sky's colour: the brightest sky-ambient world light (Titanfall 2 maps also have a dim one for their 3D skybox), scaled as the game does.</summary>
 	static Vector3 SkyColor( MapAsset.WorldLight[] lights )
 	{
 		var best = Vector3.Zero;
@@ -233,7 +236,7 @@ partial class MapLoader
 			if ( light.Type == MapAsset.WorldLightSkyAmbient && light.Intensity.X + light.Intensity.Y + light.Intensity.Z > best.x + best.y + best.z )
 				best = ToVector( light.Intensity );
 		}
-		return best;
+		return best * SkyAmbientAdjustment;
 	}
 
 	static Vector3 ToVector( System.Numerics.Vector3 v ) => new( v.X, v.Y, v.Z );

@@ -376,8 +376,8 @@ public struct ApexModel : ISurface
 		Output( Read( Facing( i ) ), o );
 	}
 
-	// The game's sky term: a dominant sky direction whose length is how much sky is seen. Its shaders have two, picked at run
-	// time: this one is the closer to the sky that rays from Thunderdome's probes reach, the other (Titanfall 2's) being darker.
+	// The game's sky term: a dominant sky direction whose length is how much sky is seen. Its shaders have two
+	// ways to read it, and the game's lighting mode picks this one on every map (the other is Titanfall 2's).
 	float SkyVisibility( float3 normal, float3 direction )
 	{
 		float strength2 = dot( direction, direction );
