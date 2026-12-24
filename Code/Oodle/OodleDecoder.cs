@@ -30,7 +30,9 @@ public sealed partial class OodleDecoder
 	/// <summary>Size of the independently compressed blocks the stream is made of, or 0 for one continuous stream.</summary>
 	public static int BlockSize = 0x1000000;
 
+	/// <summary>The array being worked in: <see cref="buffer"/>, or one that a caller keeps its output in.</summary>
 	private byte[] m = [];
+	private byte[] buffer = [];
 	private int scratchBase, scratchEnd;
 	private readonly int[] offsStream = new int[0x20000];
 	private readonly int[] lenStream = new int[0x20000];
@@ -53,27 +55,84 @@ public sealed partial class OodleDecoder
 		if ( (long)destination.Length + Pad + ScratchSize + Pad + srcLength + Pad + 32 > Array.MaxLength )
 			throw new NotSupportedException( $"Oodle stream too large ({destination.Length} bytes)." );
 
-		if ( !Idle.TryTake( out var decoder ) )
-			decoder = new OodleDecoder();
+		var decoder = Take();
 		try
 		{
 			decoder.Run( read, srcPosition, srcLength, destination );
 		}
 		finally
 		{
-			Idle.Add( decoder );
+			decoder.PutBack();
 		}
+	}
+
+	private static OodleDecoder Take() => Idle.TryTake( out var decoder ) ? decoder : new OodleDecoder();
+
+	private void PutBack()
+	{
+		m = [];
+		Idle.Add( this );
+	}
+
+	/// <summary>The size of the pieces a stream is made of, decompressed; each but the last is this long.</summary>
+	public const int PieceSize = 0x40000;
+
+	/// <summary>The most a piece can take compressed: as it is, after its headers.</summary>
+	private const int MaxCompressedPiece = PieceSize + 8;
+
+	/// <summary>The array <see cref="DecompressPiece"/> needs for a block of <paramref name="length"/> bytes: the block, then scratch and input.</summary>
+	public static int BufferSize( int length ) => Align16( Align16( length + Pad ) + ScratchSize + Pad ) + MaxCompressedPiece + Pad;
+
+	/// <summary>
+	/// Decompresses the next piece of a block in the array that keeps the block (of <see cref="BufferSize"/>), and returns its
+	/// length. The pieces before it have to be there. Thread-safe for different blocks.
+	/// </summary>
+	/// <param name="srcStart">Where the piece starts in what <paramref name="read"/> reads, and <paramref name="srcEnd"/> ends.</param>
+	/// <param name="blockSrcEnd">Where the block's last piece ends.</param>
+	/// <param name="length">The block's length, decompressed.</param>
+	/// <param name="done">How much of the block is decompressed already: a multiple of <see cref="PieceSize"/>.</param>
+	public static int DecompressPiece( ReadBytes read, long srcStart, long srcEnd, long blockSrcEnd, byte[] block, int length, int done )
+	{
+		var srcLength = (int)(srcEnd - srcStart);
+		if ( srcLength > MaxCompressedPiece )
+			throw new InvalidOperationException( $"Oodle: a piece of {srcLength} bytes." );
+		var decoder = Take();
+		try
+		{
+			decoder.m = block;
+			var src = decoder.SetScratch( length );
+			// What follows the piece is read with it, as the decoder may look past its end.
+			var readLength = (int)Math.Min( blockSrcEnd - srcStart, srcLength + Pad );
+			read( srcStart, block.AsSpan( src, readLength ) );
+			block.AsSpan( src + readLength, srcLength + Pad - readLength ).Clear();
+
+			var header = new Header();
+			if ( !decoder.DecodeStep( ref header, 0, done, length - done, src, srcLength, out var srcUsed, out var dstUsed ) || srcUsed != srcLength )
+				throw new InvalidOperationException( $"Oodle: could not decompress the piece at {srcStart}." );
+			return dstUsed;
+		}
+		finally
+		{
+			decoder.PutBack();
+		}
+	}
+
+	/// <summary>Puts the scratch space after an output of this length, and returns where the input goes after it.</summary>
+	private int SetScratch( int dstLength )
+	{
+		scratchBase = Align16( dstLength + Pad );
+		scratchEnd = scratchBase + ScratchSize;
+		return Align16( scratchEnd + Pad );
 	}
 
 	private void Run( ReadBytes read, long srcPosition, int srcLength, Span<byte> destination )
 	{
 		var dstLength = destination.Length;
-		scratchBase = Align16( dstLength + Pad );
-		scratchEnd = scratchBase + ScratchSize;
-		var srcBase = Align16( scratchEnd + Pad );
+		var srcBase = SetScratch( dstLength );
 		var length = srcBase + srcLength + Pad;
-		if ( m.Length < length )
-			m = new byte[length];
+		if ( buffer.Length < length )
+			buffer = new byte[length];
+		m = buffer;
 		// The decoder may look a little past the input's end, which has to read as zeros whatever was decoded here before.
 		m.AsSpan( srcBase + srcLength, Pad ).Clear();
 		read( srcPosition, m.AsSpan( srcBase, srcLength ) );
