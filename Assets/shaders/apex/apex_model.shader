@@ -18,6 +18,7 @@ struct ApexRead
 	float Metalness;
 	float Occlusion;
 	float3 Emissive;
+	float3 Specular;       // water's specular colour
 	float Opacity;
 	float EmissiveAlpha;   // what the emissive is faded by: the opacity, where the material asks (c_useAlphaModulateEmissive)
 }
@@ -57,6 +58,10 @@ public struct ApexModel : ISurface
 	// What the emissive is multiplied by, and the height mask that cuts it off with the emissive's alpha. Its bytes: linear or sRGB
 	[Srgb( false )] Texture2D EmissiveMultiply;
 
+	// Water: what pushes its textures about, and the second normal map that ripples it
+	[Srgb( false )] Texture2D Distortion;
+	[Srgb( false )] Texture2D Ripple;
+
 	// What colours each layer's albedo: fine grain, or a map of a region's colours seen from above
 	[Srgb( false )] Texture2D Detail;
 	[Srgb( false )] Texture2D Detail2;
@@ -83,6 +88,8 @@ public struct ApexModel : ISurface
 	[Feature] bool Lightmap;
 	// Decals lie on the surfaces they mark; Respawn biases their depth so they win, as Source's decals are
 	[Feature, DepthBias] bool R2Decal;
+	// Depth-blended: water, foam, waterfalls
+	[Feature] bool R2Water;
 
 	float3 SkyLightColor;
 	float LightmapScale = 1;
@@ -108,6 +115,23 @@ public struct ApexModel : ISurface
 	float4 R2BlendUvRotScale = float4( 1, 0, 0, 1 );       // where the blend mask is sampled, as R2Uv*
 	float3 R2BlendUvTranslate;
 	float R2BlendWorldUv;
+	float R2WaterDepthScale;                               // c_depthBlendScalar: opacity per unit of water
+	float R2WaterVertexColor;                              // 1: the vertex colour is a factor of the albedo
+	float3 R2WaterSpecular = 1;                            // a factor of the specular texture, or the colour without one
+	float R2WaterDistorts;
+	float R2WaterRipples;
+	float4 R2DistortionUvRotScale = float4( 1, 0, 0, 1 );  // where the distortion is sampled, as R2Uv*
+	float3 R2DistortionUvTranslate;
+	float R2DistortionWorldUv;
+	float4 R2NormalUvRotScale = float4( 1, 0, 0, 1 );      // where water's normal map is
+	float3 R2NormalUvTranslate;
+	float R2NormalWorldUv;
+	float4 R2RippleUvRotScale = float4( 1, 0, 0, 1 );      // and its ripples
+	float3 R2RippleUvTranslate;
+	float R2RippleWorldUv;
+	float4 R2UvPush;                                       // how far the distortion's red and green move each: u by xy, v by zw
+	float4 R2NormalUvPush;
+	float4 R2RippleUvPush;
 	float R2EmissiveIsLinear;                              // 1: the emissive texture isn't sRGB
 	float R2EmissiveFades;                                 // 1: the second layer covers it
 	float4 R2EmissiveUvRotScale = float4( 1, 0, 0, 1 );    // where the emissive is sampled, as R2Uv*
@@ -208,6 +232,24 @@ public struct ApexModel : ISurface
 		return glow;
 	}
 
+	float2 Pushed( float2 uv, float2 distortion, float4 push )
+	{
+		return uv + float2( dot( distortion, push.xy ), dot( distortion, push.zw ) );
+	}
+
+	// Water's normal: the normal map, with the ripples' slope added to its own where it has them
+	float3 WaterNormal( SurfaceInput<Varyings> i, float2 distortion )
+	{
+		float2 xy = i.Sample( Normal, Pushed( MapUv( i, R2NormalUvRotScale, R2NormalUvTranslate, R2NormalWorldUv ), distortion, R2NormalUvPush ) ).rg * 2.0 - 1.0;
+		if ( R2WaterRipples > 0.5 )
+		{
+			float2 ripple = i.Sample( Ripple, Pushed( MapUv( i, R2RippleUvRotScale, R2RippleUvTranslate, R2RippleWorldUv ), distortion, R2RippleUvPush ) ).rg * 2.0 - 1.0;
+			float2 slope = ( xy + ripple ) * 1.4338;
+			xy = slope * rsqrt( 1.0 + dot( slope, slope ) );
+		}
+		return WorldNormal( i, xy, R2NormalUvRotScale, R2NormalWorldUv );
+	}
+
 	// How much of the second layer shows, by the game's shaders' blend: a the vertex alpha or z-up strength, mask the blend
 	// texture
 	float LayerAmount( float a, float mask )
@@ -235,13 +277,22 @@ public struct ApexModel : ISurface
 		ApexRead r;
 		// The material's UV transform; the emissive has its own
 		r.Uv = MapUv( i, R2UvRotScale, R2UvTranslate, R2WorldUv );
+		float2 distortion = 0;
+		if ( R2Water && R2WaterDistorts > 0.5 )
+		{
+			distortion = i.Sample( Distortion, MapUv( i, R2DistortionUvRotScale, R2DistortionUvTranslate, R2DistortionWorldUv ) ).rg * 2.0 - 1.0;
+			r.Uv = Pushed( r.Uv, distortion, R2UvPush );
+		}
 		float4 color = i.Sample( Color, r.Uv );
 		color.rgb = Detailed( i, color.rgb, Detail, R2DetailMode, R2DetailUvRotScale, R2DetailUvTranslate, R2DetailWorldUv ) * R2AlbedoTint.rgb;
-		float2 xy = i.Sample( Normal, r.Uv ).rg * 2.0 - 1.0;
 		float gloss = i.Sample( Gloss, r.Uv ).r;
 		float3 specular = i.Sample( Specular, r.Uv ).rgb;
 		r.Occlusion = i.Sample( Occlusion, r.Uv ).r * i.Sample( Cavity, r.Uv ).r;
-		r.Normal = WorldNormal( i, xy, R2UvRotScale, R2WorldUv );
+		if ( R2Water )
+			r.Normal = WaterNormal( i, distortion );
+		else
+			r.Normal = WorldNormal( i, i.Sample( Normal, r.Uv ).rg * 2.0 - 1.0, R2UvRotScale, R2WorldUv );
+		r.Specular = specular * R2WaterSpecular;
 
 		r.Emissive = Glow( i );
 
@@ -274,6 +325,9 @@ public struct ApexModel : ISurface
 		// don't
 		if ( Translucent || Additive )
 			opacity *= shown;
+		// Water is as opaque as it is deep: how far below its surface the scene behind it is
+		if ( R2Water )
+			opacity *= saturate( dot( i.Position - i.ScenePosition, i.Normal ) * R2WaterDepthScale );
 
 		// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera
 		float3 fromCamera = i.Position - i.Camera;
@@ -292,6 +346,13 @@ public struct ApexModel : ISurface
 		// moderately shiny dielectrics (foliage, paint) out of the metal path.
 		float albedoLuminance = dot( color.rgb, float3( 0.2126, 0.7152, 0.0722 ) );
 		r.Metalness = saturate( ( max( specular.r, max( specular.g, specular.b ) ) - 0.25 ) / 0.35 ) * saturate( 1.5 - 3.0 * albedoLuminance );
+		if ( R2Water )
+		{
+			// Its specular colour is used as it is instead
+			r.Metalness = 0;
+			if ( R2WaterVertexColor > 0.5 )
+				color.rgb *= pow( saturate( i.Varyings.Color.rgb ), 2.2 );
+		}
 		r.Color = color.rgb;
 		r.Roughness = saturate( 1.0 - gloss );
 		r.Albedo = lerp( color.rgb, specular, r.Metalness );
@@ -411,10 +472,23 @@ public struct ApexModel : ISurface
 		}
 
 		o = lighting.ApplyDecals( o );
-		SurfaceLight light = lighting.LightMaterial( o );
+		SurfaceLight light;
+		if ( R2Water )
+			light = lighting.LightMaterialWithSpecular( o, r.Specular );
+		else
+			light = lighting.LightMaterial( o );
 		// The baked lighting replaces the engine's ambient term; the sun stays a dynamic light
 		if ( Lightmap )
+		{
 			light.IndirectDiffuse = indirect * LightmapScale;
+			// The game scales a cubemap's reflection by the light baked where it's seen over that where it was taken. Without the
+			// latter the open sky stands in, so water in a canyon's shade doesn't shine as if it lay under all of it.
+			if ( R2Water )
+			{
+				float3 luminance = float3( 0.2126, 0.7152, 0.0722 );
+				light.IndirectSpecular *= saturate( dot( indirect, luminance ) / max( dot( SkyLightColor, luminance ), 1e-4 ) );
+			}
+		}
 		float3 color = light.Color( o );
 		if ( fog )
 			color = Fog::Apply( i.Position, i.ScreenPosition.xy, color );

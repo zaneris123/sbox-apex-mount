@@ -95,12 +95,21 @@ public interface IMaterialSource
 	/// <summary>The second texture layer of a blend material ("_bm"), or null.</summary>
 	MaterialLayer SecondLayer => null;
 
+	/// <summary>What makes it water, or null.</summary>
+	MaterialWater Water => null;
+
 	/// <summary>How the emissive is masked, or null when it's the emissive texture as it is.</summary>
 	MaterialGlow Glow => null;
 
 	/// <summary>The texture that colours the albedo, or null.</summary>
 	MaterialDetail Detail => null;
 }
+
+/// <summary>
+/// What a depth-blended material (water, foam) has besides an ordinary one's: see <see cref="WaterUse"/> and
+/// <see cref="MaterialAsset.DepthBlendScalar"/>. The gloss and specular colour stand in for the textures it lacks.
+/// </summary>
+public sealed record MaterialWater( WaterUse Use, ulong DistortionGuid, ulong RippleGuid, float DepthScale, float Gloss, float Gloss2, (float R, float G, float B) Specular );
 
 /// <summary>
 /// What an emissive texture is multiplied and masked by (<see cref="EmissiveUse"/>), and whether it and the multiply texture
@@ -172,6 +181,9 @@ internal static class MaterialSource
 					Detail( TextureRole.Detail2, use.Detail2Uv ) )
 				: null,
 			KeepsBackNormals = use.KeepsBackNormals,
+			Water = use.Water is { } water && blends && state?.IsAdditive != true
+				? new MaterialWater( water, m.GetTexture( TextureRole.UvDistortion ), m.GetTexture( TextureRole.DetailNormal ), m.DepthBlendScalar, m.PerfGloss, m.PerfGloss2, m.PerfSpecular )
+				: null,
 			Detail = Detail( TextureRole.Detail, use.DetailUv ),
 			Glow = m.EmissiveGuid == 0 || m.IsUnlitEffect || !m.HasUberBuffer ? null
 				: new MaterialGlow( m.EmissiveMultiplyGuid, use.Emissive, m.EmissiveHeightFalloff, IsSrgb( m.EmissiveGuid ), IsSrgb( m.EmissiveMultiplyGuid ) ),
@@ -196,6 +208,7 @@ internal static class MaterialSource
 		public (float Scale, float Bias)? AlphaDistanceFade { get; init; }
 		public MaterialLayer SecondLayer { get; init; }
 		public bool KeepsBackNormals { get; init; }
+		public MaterialWater Water { get; init; }
 		public MaterialDetail Detail { get; init; }
 		public MaterialGlow Glow { get; init; }
 	}

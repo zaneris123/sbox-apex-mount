@@ -62,7 +62,7 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		s.AlbedoGuid, s.NormalGuid, s.RoughnessOrGlossGuid, s.IsHair ? 0 : s.SpecularGuid, s.AmbientOcclusionGuid, s.CavityGuid,
 		s.EmissiveGuid, s.OpacityGuid, s.SecondLayer?.AlbedoGuid ?? 0, s.SecondLayer?.NormalGuid ?? 0, s.SecondLayer?.GlossGuid ?? 0,
 		s.SecondLayer?.SpecularGuid ?? 0, s.SecondLayer?.AmbientOcclusionGuid ?? 0, s.SecondLayer?.BlendMaskGuid ?? 0,
-		s.Detail?.Guid ?? 0, s.SecondLayer?.Detail?.Guid ?? 0, s.Glow?.MultiplyGuid ?? 0,
+		s.Detail?.Guid ?? 0, s.SecondLayer?.Detail?.Guid ?? 0, s.Glow?.MultiplyGuid ?? 0, s.Water?.DistortionGuid ?? 0, s.Water?.RippleGuid ?? 0,
 	];
 
 	/// <summary>
@@ -155,8 +155,46 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		}
 		if ( source.IsDecal )
 			material.SetFeature( "F_R2DECAL", 1 );
+		if ( source.Water is { } water )
+			SetWater( water );
 		SetProbeLit( material, true );
 		return material;
+
+		void SetWater( MaterialWater water )
+		{
+			var use = water.Use;
+			material.SetFeature( "F_R2WATER", 1 );
+			material.Set( "g_flUseColorAlpha", 1f ); // the opacity is the albedo's alpha times the mask here, not either
+			material.Set( "g_flR2WaterDepthScale", water.DepthScale );
+			material.Set( "g_flR2WaterVertexColor", use.VertexColor ? 1f : 0f );
+			SetUv( material, "Normal", use.NormalUv );
+			if ( use.DistortionUv is { } uv && Get( water.DistortionGuid ) is { } distortion )
+			{
+				material.Set( "g_tDistortion", distortion );
+				material.Set( "g_flR2WaterDistorts", 1f );
+				SetUv( material, "Distortion", uv );
+				SetPush( "", use.Push );
+				SetPush( "Normal", use.NormalPush );
+				SetPush( "Ripple", use.RipplePush );
+			}
+			if ( Get( water.RippleGuid ) is { } ripple )
+			{
+				material.Set( "g_tRipple", ripple );
+				material.Set( "g_flR2WaterRipples", 1f );
+				SetUv( material, "Ripple", use.RippleUv );
+			}
+			if ( source.RoughnessOrGlossGuid == 0 )
+				material.Set( "g_tGloss", Solid( water.Gloss ) );
+			if ( source.SecondLayer is { GlossGuid: 0 } )
+				material.Set( "g_tGloss2", Solid( water.Gloss2 ) );
+			if ( source.SpecularGuid == 0 )
+			{
+				material.Set( "g_tSpecular", Texture.White );
+				material.Set( "g_vR2WaterSpecular", new Vector3( water.Specular.R, water.Specular.G, water.Specular.B ) );
+			}
+		}
+
+		void SetPush( string set, UvPush push ) => material.Set( $"g_vR2{set}UvPush", new Vector4( push.Xx, push.Xy, push.Yx, push.Yy ) );
 
 		void SetGlow( MaterialGlow glow )
 		{

@@ -560,6 +560,9 @@ partial class DxilShader
 				var op = OpCode( v );
 				if ( op == 4 && ConstArg( v, 1 ) is long element && inputs.TryGetValue( (int)element, out var read ) && read.Semantic == "SV_ISFRONTFACE" )
 					shader.ReadsFrontFace = true;
+				if ( op == 4 && ConstArg( v, 1 ) is long vertex && ConstArg( v, 3 ) < 3 && inputs.TryGetValue( (int)vertex, out var color ) && color.Semantic == "TEXCOORD"
+					&& color.Indices is [3, ..] )
+					shader.ReadsVertexColor = true;
 				// Sample, SampleBias, SampleLevel, SampleGrad, SampleCmp, SampleCmpLevelZero: (srv, sampler, coord0, coord1, ...).
 				if ( op is >= 60 and <= 65 && v.Operands.Length > 4 && handles.TryGetValue( v.Operands[1], out var srv ) && srv.Class == 0 && srv.Space == 0
 					&& srv.Register < MaterialRegisters )
@@ -683,6 +686,14 @@ partial class DxilShader
 						{
 							shader.Kinds[i] = Kind.ObjectMatrix;
 							shader.Immediates[i] = matrixRow.Value * 3 + v.Sub;
+							continue;
+						}
+						// A channel of a material texture: known where the evaluator is told it (distortion)
+						if ( agg != null && IsDxOp( agg ) && OpCode( agg ) is >= 60 and <= 65 && agg.Operands.Length > 1 && handles.TryGetValue( agg.Operands[1], out var texture )
+							&& texture.Class == 0 && texture.Space == 0 && texture.Register < MaterialRegisters )
+						{
+							shader.Kinds[i] = Kind.TextureChannel;
+							shader.Immediates[i] = texture.Register * 4 + v.Sub;
 							continue;
 						}
 						shader.Kinds[i] = Kind.Unknown;

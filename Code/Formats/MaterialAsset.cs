@@ -108,7 +108,20 @@ public enum LayerBlendMode
 /// <param name="Detail2Uv">Where the second layer's detail texture is sampled, as <paramref name="AlbedoUv"/>.</param>
 public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, bool AlphaEdgeFade, bool AlphaDistanceFade, bool AlphaModulatesEmissive,
 	LayerBlendMode LayerBlend = LayerBlendMode.None, TextureUvMapping? Albedo2Uv = null, TextureUvMapping? LayerBlendUv = null, bool BlendsToClear = false,
-	bool KeepsBackNormals = false, TextureUvMapping? DetailUv = null, TextureUvMapping? Detail2Uv = null, EmissiveUse Emissive = default );
+	bool KeepsBackNormals = false, TextureUvMapping? DetailUv = null, TextureUvMapping? Detail2Uv = null, EmissiveUse Emissive = default,
+	WaterUse? Water = null );
+
+/// <summary>
+/// What a depth-blended material's pixel shader does besides (<see cref="MaterialAsset.DepthBlendScalar"/>): all of Apex's
+/// lit water, its foam and its waterfalls. The rest is the lit shader every other material has: there's no water shader.
+/// </summary>
+/// <param name="DistortionUv">Where the uv distortion texture is sampled; null when it has none that can be told.</param>
+/// <param name="Push">How far the distortion moves the albedo's coordinates.</param>
+/// <param name="NormalUv">Where the normal map is sampled, and <paramref name="NormalPush"/> how far it's moved.</param>
+/// <param name="RippleUv">The same for the detail normal map, which is added to it.</param>
+/// <param name="VertexColor">The mesh's vertex colour (as sRGB) is a factor of the albedo.</param>
+public readonly record struct WaterUse( TextureUvMapping? DistortionUv, UvPush Push, TextureUvMapping NormalUv, UvPush NormalPush,
+	TextureUvMapping RippleUv, UvPush RipplePush, bool VertexColor );
 
 /// <summary>
 /// What a pixel shader makes of the emissive: <c>emissive.rgb * tint * multiply.rgb</c>, and where it has a height mask times
@@ -495,6 +508,17 @@ public sealed class MaterialAsset
 	public (float R, float G, float B) AlbedoTint => HasUberBuffer ? (F( 0x164 ), F( 0x168 ), F( 0x16C )) : (1f, 1f, 1f);
 	/// <summary>Emissive tint, yzw of c_depthBlendScalarAndL0_emissiveTint (0x174). Often 0 or HDR (> 1).</summary>
 	public (float R, float G, float B) EmissiveTint => HasUberBuffer ? (F( 0x174 ), F( 0x178 ), F( 0x17C )) : (0f, 0f, 0f);
+	const int DepthBlendScalarOffset = 0x170;
+	/// <summary>
+	/// c_depthBlendScalar (0x170), x of c_depthBlendScalarAndL0_emissiveTint: a shader that reads it multiplies the opacity by
+	/// <c>saturate(depth * scalar)</c>, depth being how far behind the surface, along its normal, the scene is.
+	/// </summary>
+	public float DepthBlendScalar => F( DepthBlendScalarOffset );
+	/// <summary>c_L0_perfGloss and c_L1_perfGloss (0x190, 0x1A0): a layer's gloss where the shader has no texture for it.</summary>
+	public float PerfGloss => F( 0x190 );
+	public float PerfGloss2 => F( 0x1A0 );
+	/// <summary>c_L0_perfSpecColor (0x184): the linear specular colour where the shader has no texture for it.</summary>
+	public (float R, float G, float B) PerfSpecular => (F( 0x184 ), F( 0x188 ), F( 0x18C ));
 	const int EmissiveHeightFalloffOffset = 0x1D8;
 	/// <summary>c_L0_emissiveHeightFalloff (0x1D8): how soft the edge of the emissive's height mask is.</summary>
 	public float EmissiveHeightFalloff => F( EmissiveHeightFalloffOffset );
@@ -521,8 +545,11 @@ public sealed class MaterialAsset
 		var (vertex, pixel) = ShaderSetReflection.GetShaders( ShaderSetGuid, lookup );
 		if ( pixel == null )
 			return default;
-		TextureUvMapping? Uv( TextureRole role ) => GetSlot( role ) is var slot && slot >= 0 ? ShaderUvEvaluator.Mapping( vertex, pixel, slot, ConstantBuffer ) : null;
 		var reads = pixel.UberOffsetsRead;
+		var water = !IsUnlitEffect && reads.Contains( DepthBlendScalarOffset );
+		// Water's textures are pushed about by a distortion texture: where they are when it's flat
+		Func<int, double?> flat = water ? _ => 0.5 : null;
+		TextureUvMapping? Uv( TextureRole role ) => GetSlot( role ) is var slot && slot >= 0 ? ShaderUvEvaluator.Mapping( vertex, pixel, slot, ConstantBuffer, null, flat ) : null;
 		// Blend layers: the shader reads the ramp and samples a second albedo (the "_bm" blend materials), or only the mask
 		// that fades the first out ("_b2t")
 		bool Samples( TextureRole role ) => GetSlot( role ) is >= 0 and var slot && pixel.Samples.ContainsKey( slot );
@@ -544,15 +571,27 @@ public sealed class MaterialAsset
 			!pixel.ReadsFrontFace,
 			Uv( TextureRole.Detail ),
 			secondLayer ? Uv( TextureRole.Detail2 ) : null,
-			ReadEmissiveUse( vertex, pixel, secondLayer && GetTexture( TextureRole.Emissive2 ) == 0 ) );
+			ReadEmissiveUse( vertex, pixel, secondLayer && GetTexture( TextureRole.Emissive2 ) == 0, flat ),
+			water ? ReadWaterUse( vertex, pixel ) : null );
 	}
 
-	EmissiveUse ReadEmissiveUse( DxilShader vertex, DxilShader pixel, bool fadesWithBlend )
+	WaterUse ReadWaterUse( DxilShader vertex, DxilShader pixel )
+	{
+		var distortion = GetSlot( TextureRole.UvDistortion );
+		(TextureUvMapping Uv, UvPush Push) Pushed( TextureRole role ) =>
+			(GetSlot( role ) is var slot && slot >= 0 ? ShaderUvEvaluator.Distorted( vertex, pixel, slot, ConstantBuffer, distortion ) : null) ?? (TextureUvMapping.Identity, default);
+		var normal = Pushed( TextureRole.Normal );
+		var ripple = Pushed( TextureRole.DetailNormal );
+		return new WaterUse( distortion < 0 ? null : ShaderUvEvaluator.Mapping( vertex, pixel, distortion, ConstantBuffer ),
+			Pushed( TextureRole.Albedo ).Push, normal.Uv, normal.Push, ripple.Uv, ripple.Push, pixel.ReadsVertexColor );
+	}
+
+	EmissiveUse ReadEmissiveUse( DxilShader vertex, DxilShader pixel, bool fadesWithBlend, Func<int, double?> textures )
 	{
 		int emissive = GetSlot( TextureRole.Emissive ), multiply = GetSlot( TextureRole.EmissiveMultiply );
 		bool Samples( int slot, Func<int, bool> which ) => slot >= 0 && pixel.Samples.TryGetValue( slot, out var samples ) && samples.Exists( s => which( s.Channels ) );
 		TextureUvMapping Uv( int slot, Func<int, bool> which ) =>
-			(slot < 0 ? null : ShaderUvEvaluator.Mapping( vertex, pixel, slot, ConstantBuffer, which )) ?? TextureUvMapping.Identity;
+			(slot < 0 ? null : ShaderUvEvaluator.Mapping( vertex, pixel, slot, ConstantBuffer, which, textures )) ?? TextureUvMapping.Identity;
 		static bool Alpha( int channels ) => channels == DxilShader.AlphaOnly;
 		static bool Red( int channels ) => channels == DxilShader.RedOnly;
 		static bool Color( int channels ) => (channels & 7) != 0;

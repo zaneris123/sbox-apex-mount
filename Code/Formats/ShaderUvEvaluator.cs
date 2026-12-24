@@ -24,6 +24,9 @@ public readonly record struct TextureUvMapping( float Xx, float Xy, float Yx, fl
 	static bool Near( float a, float b ) => Math.Abs( a - b ) < 1e-5f;
 }
 
+/// <summary>How far a distortion texture's red and green (-1 to 1) move coordinates: <c>u += Xx * r + Xy * g</c>, <c>v += Yx * r + Yy * g</c>.</summary>
+public readonly record struct UvPush( float Xx, float Xy, float Yx, float Yy );
+
 /// <summary>
 /// Evaluates a <see cref="DxilShader"/> pair's texture coordinates with a material's uber constants, at a few mesh UVs
 /// and times, and fits <see cref="TextureUvMapping"/> to the result. Anything the coordinates depend on besides the
@@ -39,8 +42,11 @@ public static class ShaderUvEvaluator
 	/// Where the pixel shader samples texture register <paramref name="register"/>, or null when it doesn't sample it,
 	/// samples it in different places, or at coordinates that aren't an affine function of the mesh UV.
 	/// <paramref name="which"/> leaves out the samples whose channels (<see cref="DxilShader.Samples"/>) it's false for.
+	/// <paramref name="textures"/> gives the value of a texture's channel (register * 4 + channel) the coordinates depend on,
+	/// which are unknown without it.
 	/// </summary>
-	public static TextureUvMapping? Mapping( DxilShader vertex, DxilShader pixel, int register, byte[] constants, Func<int, bool> which = null )
+	public static TextureUvMapping? Mapping( DxilShader vertex, DxilShader pixel, int register, byte[] constants, Func<int, bool> which = null,
+		Func<int, double?> textures = null )
 	{
 		if ( pixel == null || !pixel.Samples.TryGetValue( register, out var samples ) || samples.Count == 0 )
 			return null;
@@ -49,16 +55,30 @@ public static class ShaderUvEvaluator
 		{
 			if ( which?.Invoke( channels ) == false )
 				continue;
-			var m = Fit( vertex, pixel, u, v, constants, Unturned ) ?? WorldFit( pixel, u, v, constants );
+			var m = Fit( vertex, pixel, u, v, constants, Unturned, textures ) ?? WorldFit( pixel, u, v, constants, textures );
 			// Coordinates that turn with the object aren't the mesh UV's.
 			if ( m is { World: false } && Array.IndexOf( pixel.Kinds, DxilShader.Kind.ObjectMatrix ) >= 0
-				&& (Fit( vertex, pixel, u, v, constants, Turned ) is not { } turned || !Same( m.Value, turned )) )
+				&& (Fit( vertex, pixel, u, v, constants, Turned, textures ) is not { } turned || !Same( m.Value, turned )) )
 				return null;
 			if ( m == null || ( result is { } r && !Same( r, m.Value ) ) )
 				return null;
 			result ??= m;
 		}
 		return result;
+	}
+
+	/// <summary>
+	/// <see cref="Mapping"/> for coordinates pushed about by a distortion texture (water): where they are when it's flat, and
+	/// how far each of its two channels moves them, the texture's values being -1 to 1. Null when they can't be told.
+	/// </summary>
+	public static (TextureUvMapping Uv, UvPush Push)? Distorted( DxilShader vertex, DxilShader pixel, int register, byte[] constants, int distortion )
+	{
+		// Any other texture in the coordinates is a second distortion: left flat
+		TextureUvMapping? At( double x, double y ) => Mapping( vertex, pixel, register, constants, null,
+			channel => channel == distortion * 4 ? 0.5 + 0.5 * x : channel == distortion * 4 + 1 ? 0.5 + 0.5 * y : 0.5 );
+		if ( At( 0, 0 ) is not { } flat || At( 1, 0 ) is not { } x || At( 0, 1 ) is not { } y )
+			return null;
+		return (flat, new UvPush( x.Tx - flat.Tx, y.Tx - flat.Tx, x.Ty - flat.Ty, y.Ty - flat.Ty ));
 	}
 
 	/// <summary>The 3x3 of an instance's matrix at scale 1: as it is, and turned.</summary>
@@ -70,14 +90,14 @@ public static class ShaderUvEvaluator
 
 	static bool Near( double a, double b ) => Math.Abs( a - b ) <= 1e-4 * Math.Max( 1, Math.Max( Math.Abs( a ), Math.Abs( b ) ) );
 
-	static TextureUvMapping? Fit( DxilShader vertex, DxilShader pixel, int uNode, int vNode, byte[] constants, double[] instance )
+	static TextureUvMapping? Fit( DxilShader vertex, DxilShader pixel, int uNode, int vNode, byte[] constants, double[] instance, Func<int, double?> textures )
 	{
 		(double U, double V)? At( double u, double v, double t )
 		{
 			var vs = vertex == null ? null : new Evaluation( vertex, constants, t, ( name, index, component ) =>
 				name == "TEXCOORD" && index == 0 && component < 2 ? ( component == 0 ? u : v ) : null, instance: instance );
 			var ps = new Evaluation( pixel, constants, t, ( name, index, component ) =>
-				vs != null && vertex.Outputs.TryGetValue( (name, index, component), out var node ) ? vs.Get( node ) : null, instance: instance );
+				vs != null && vertex.Outputs.TryGetValue( (name, index, component), out var node ) ? vs.Get( node ) : null, instance: instance, textures: textures );
 			return ps.Get( uNode ) is double a && ps.Get( vNode ) is double b ? (a, b) : null;
 		}
 
@@ -102,7 +122,7 @@ public static class ShaderUvEvaluator
 	/// an interpolant plus c_cameraOrigin: each TEXCOORD interpolant is tried as the camera-relative position. The camera
 	/// is moved between checks, so only coordinates that cancel it out (a world position) fit.
 	/// </summary>
-	static TextureUvMapping? WorldFit( DxilShader pixel, int uNode, int vNode, byte[] constants )
+	static TextureUvMapping? WorldFit( DxilShader pixel, int uNode, int vNode, byte[] constants, Func<int, double?> textures )
 	{
 		var interpolants = new HashSet<int>();
 		for ( var i = 0; i < pixel.Kinds.Length; i++ )
@@ -117,7 +137,7 @@ public static class ShaderUvEvaluator
 				double[] cam = [camera, -2 * camera, 0.5 * camera];
 				double[] world = [x, y, z];
 				var ps = new Evaluation( pixel, constants, t, ( name, i, component ) =>
-					name == "TEXCOORD" && i == index && component < 3 ? world[component] - cam[component] : null, c => c < 3 ? cam[c] : null );
+					name == "TEXCOORD" && i == index && component < 3 ? world[component] - cam[component] : null, c => c < 3 ? cam[c] : null, textures: textures );
 				return ps.Get( uNode ) is double a && ps.Get( vNode ) is double b ? (a, b) : null;
 			}
 
@@ -154,10 +174,11 @@ public static class ShaderUvEvaluator
 		readonly Func<string, int, int, double?> _input;
 		readonly Func<int, double?> _camera;
 		readonly double[] _instance;
+		readonly Func<int, double?> _textures;
 		readonly double?[] _values;
 		readonly byte[] _state; // 0 not yet, 1 done, 2 in progress
 
-		public Evaluation( DxilShader shader, byte[] constants, double time, Func<string, int, int, double?> input, Func<int, double?> camera = null, double[] instance = null )
+		public Evaluation( DxilShader shader, byte[] constants, double time, Func<string, int, int, double?> input, Func<int, double?> camera = null, double[] instance = null, Func<int, double?> textures = null )
 		{
 			_s = shader;
 			_constants = constants;
@@ -165,6 +186,7 @@ public static class ShaderUvEvaluator
 			_input = input;
 			_camera = camera;
 			_instance = instance;
+			_textures = textures;
 			_values = new double?[shader.Kinds.Length];
 			_state = new byte[shader.Kinds.Length];
 		}
@@ -240,6 +262,8 @@ public static class ShaderUvEvaluator
 					return _camera?.Invoke( (int)_s.Immediates[node] );
 				case DxilShader.Kind.ObjectMatrix:
 					return _instance?[(int)_s.Immediates[node]];
+				case DxilShader.Kind.TextureChannel:
+					return _textures?.Invoke( (int)_s.Immediates[node] );
 				case DxilShader.Kind.Input:
 				{
 					var key = _s.Immediates[node];

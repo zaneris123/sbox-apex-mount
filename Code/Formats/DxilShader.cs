@@ -22,7 +22,7 @@ namespace ApexMount.Formats;
 public sealed partial class DxilShader
 {
 	/// <summary>Graph node kinds.</summary>
-	internal enum Kind : byte { Unknown, Constant, Input, UberConstant, Time, Binary, Cast, Compare, Select, Phi, DxOp, CameraOrigin, ObjectMatrix }
+	internal enum Kind : byte { Unknown, Constant, Input, UberConstant, Time, Binary, Cast, Compare, Select, Phi, DxOp, CameraOrigin, ObjectMatrix, TextureChannel }
 
 	/// <summary>Result type classes: floats, integers of a width, or anything else.</summary>
 	internal enum ValueType : byte { Other, F16, F32, F64, I1, I8, I16, I32, I64 }
@@ -64,6 +64,12 @@ public sealed partial class DxilShader
 	/// the back, and does nothing else with it.
 	/// </summary>
 	public bool ReadsFrontFace { get; private set; }
+
+	/// <summary>
+	/// The pixel shader multiplies the albedo by the mesh's vertex colour, not only the opacity by its alpha: it reads the
+	/// colour channels of TEXCOORD3, where the vertex shaders pass it.
+	/// </summary>
+	public bool ReadsVertexColor { get; private set; }
 
 	/// <summary>True for a pixel shader (program kind 0), false for a vertex shader.</summary>
 	public bool IsPixelShader { get; private set; }
