@@ -46,6 +46,9 @@ were tested, and there will be rough edges.
   emissive, opacity) and specular/gloss becomes metal/roughness per pixel. Blending, alpha testing, two-sided
   drawing and decal depth bias follow each material's own draw state. Textures are uploaded in their own block
   formats, with no CPU decoding.
+- **Interface images** (`mount://apex/ui/<name>.vtex`): the 19,000 icons, badges, banners and loading screens of the menus and
+  HUD, as textures with transparency. The game's paks leave out their names; the half that its settings and scripts mention
+  have theirs back, such as `ui/rui/menu/...`, and the others are listed by ID as `mount://apex/ui/unnamed/<pak>/<id>.vtex`.
 - **Maps** as scenes (`mount://apex/maps/<map>.scene`): world geometry split into cells, static props, and entities
   placed as models with their classname, keyvalues and tags (for example `door`) but no behaviour. Trigger volumes
   (lava, deadly pits, places without ziplines, ...) are trigger colliders with the same data and the tag `trigger`.
