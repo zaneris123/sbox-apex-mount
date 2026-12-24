@@ -134,6 +134,13 @@ internal sealed class EffectFolder : ResourceLoader<GameMount>
 	const string Sprites = "sprites/";
 	const string FirstLayer = "_first";
 
+	/// <summary>The mount-relative path any effect loads from.</summary>
+	public static string PrefabPath( string effect ) => $"{Path}/{effect}.prefab";
+
+	/// <summary>Whether there is an effect of that name in the paks known so far (those of maps are once the map has been opened).</summary>
+	public static bool Exists( GameMount mount, string effect ) =>
+		mount.TryFindAsset( EffectAsset.GuidFromName( effect ), out _, out var asset ) && EffectAsset.CanRead( asset );
+
 	/// <summary>The mount-relative path of a particle material's picture (<see cref="EffectSpriteLoader"/>).</summary>
 	public static string SpritePath( ulong material, bool firstLayerOnly ) => $"{Path}/{Sprites}{material:x16}{(firstLayerOnly ? FirstLayer : "")}.vtex";
 
@@ -143,7 +150,7 @@ internal sealed class EffectFolder : ResourceLoader<GameMount>
 		if ( name.EndsWith( ".prefab", StringComparison.OrdinalIgnoreCase ) )
 		{
 			var effect = name[(name.LastIndexOf( '/' ) + 1)..^".prefab".Length];
-			return Host.TryFindAsset( EffectAsset.GuidFromName( effect ), out _, out var asset ) && EffectAsset.CanRead( asset ) ? new EffectLoader( effect ) : null;
+			return Exists( Host, effect ) ? new EffectLoader( effect ) : null;
 		}
 
 		type = ResourceType.Texture;

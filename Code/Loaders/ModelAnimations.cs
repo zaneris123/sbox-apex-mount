@@ -45,7 +45,11 @@ internal static class ModelAnimations
 		ForEach( jobs, job =>
 		{
 			if ( job.Sequence is not null && (wanted is null || wanted( ShortName( job.Sequence.Name, job.Guid ) )) )
+			{
 				DecodeAll( job, model );
+				if ( job.Sequence.Events.Length > 0 )
+					job.Animation = job.Animation with { Events = ModelSequenceData.Convert( mount, job.Sequence.Events ) };
+			}
 		} );
 
 		errors.AddRange( jobs.Where( j => j.Error is not null ).Select( j => j.Error ) );

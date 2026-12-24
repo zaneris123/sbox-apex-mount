@@ -63,6 +63,8 @@ public sealed class AnimSequence
 	public (float X, float Y) BlendEnd { get; private init; }
 	/// <summary>The blended animations; <c>Anims[0]</c> is the one played for a non-blended sequence.</summary>
 	public AnimDesc[] Anims { get; private init; }
+	/// <summary>What happens during the sequence, in file order.</summary>
+	public AnimEvent[] Events { get; private init; }
 	public ModelAsset.Bone[] Skeleton { get; private init; }
 
 	/// <summary>Frames per second of the first animation.</summary>
@@ -162,6 +164,7 @@ public sealed class AnimSequence
 			BlendEnd = (AnimRead.F32( d, 0x38 ), AnimRead.F32( d, 0x3C )),
 			BlendGrid = (d[0x54], d[0x55]),
 			Anims = anims,
+			Events = AnimEvent.Read( w ),
 			Skeleton = skeleton,
 		};
 	}

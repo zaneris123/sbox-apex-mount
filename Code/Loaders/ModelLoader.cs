@@ -121,6 +121,7 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 		var failed = 0;
 		string first = null;
 		Transform[] frame = null;
+		var events = new List<ModelSequenceData>();
 		foreach ( var anim in animations )
 		{
 			try
@@ -136,6 +137,8 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 					anim.GetFrame( f, frame );
 					a.AddFrame( frame.AsSpan() );
 				}
+				if ( anim.Events is not null )
+					events.Add( new ModelSequenceData { Name = anim.Name, Looping = anim.Looping, Events = anim.Events } );
 			}
 			catch ( Exception e )
 			{
@@ -143,6 +146,8 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 				first ??= e.Message;
 			}
 		}
+		if ( events.Count > 0 )
+			builder.WithData( events.ToArray() );
 		if ( failed > 0 )
 			Log.Warning( $"{name}: {failed} of {animations.Count} animations could not be added (first: {first})" );
 	}

@@ -12,6 +12,9 @@ namespace ApexMount;
 /// </summary>
 public sealed record ModelAnimationData( string Name, float Fps, bool Looping, bool Delta, int FrameCount, Transform[] Base, int[] Animated, Transform[] Samples )
 {
+	/// <summary>What happens during it, or null when nothing does.</summary>
+	public ModelSequenceData.Event[] Events { get; init; }
+
 	/// <summary>Writes frame <paramref name="frame"/> (one transform per bone) into <paramref name="pose"/>.</summary>
 	public void GetFrame( int frame, Transform[] pose )
 	{

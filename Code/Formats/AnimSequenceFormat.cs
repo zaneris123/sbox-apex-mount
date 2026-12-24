@@ -9,7 +9,7 @@ namespace ApexMount.Formats;
 /// referenced, usually prop models); +0x1C u32 streamed data size; +0x20 ptr GUIDs; +0x28/+0x30 ptrs to small unknown
 /// blocks (a hash plus a few words). The streamed data is the asset's starpak entry, read raw.</para>
 /// <para><b>seqdesc:</b> +0x00 u16 off label; +0x02 u16 off activity name; +0x04 u32 flags (<c>STUDIO_*</c>);
-/// +0x08 i16 activity; +0x0A i16 activity weight; +0x0C events count / +0x0E index; +0x10 bbmin; +0x1C bbmax;
+/// +0x08 i16 activity; +0x0A i16 activity weight; +0x0C u16 event count; +0x0E u16 off events (<see cref="AnimEvent"/>); +0x10 bbmin; +0x1C bbmax;
 /// +0x28 u16 blend count; +0x2A u16 off animation index (blend count u16 offs to animdescs); +0x2C/+0x2E pose
 /// parameter indices; +0x30 param start[2]; +0x38 param end[2]; +0x40 fade in; +0x44 fade out; +0x50 u16 off bone
 /// weights (f32 per bone; equal to the animation index when absent); +0x54 u8 blend grid columns, +0x55 rows.</para>

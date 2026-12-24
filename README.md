@@ -38,6 +38,9 @@ were tested, and there will be rough edges.
   Hitboxes are Apex's own too, tagged `hitbox` and with their body part (`head`, `chest`, `left_leg` and so on).
   So are attachments (`muzzle_flash`, `L_HAND`, sight centres): use `Model.GetAttachment`, or a renderer's to follow the
   animation.
+  What an animation does at certain moments (sounds, effects, footsteps, "ready to fire") is on the model as data:
+  `Model.GetData<T[]>()` with a type of your own marked `[GameData( "sequence_data", AllowMultiple = true )]`, laid out as
+  `Code/Loaders/ModelSequenceData.cs`. Nothing plays by itself; compare each event's `Cycle` with the animation's.
 - **Materials and textures**: Respawn's specular/gloss materials drawn with the mount's own shader, adapted from
   Facepunch's Titanfall 2 shader: the textures are bound as they are (albedo, normal, gloss, specular, AO, cavity,
   emissive, opacity) and specular/gloss becomes metal/roughness per pixel. Blending, alpha testing, two-sided
