@@ -49,7 +49,15 @@ public readonly record struct StaticProp( Vector3 Origin, Vector3 Angles, float 
 /// u32 name count, names (128 byte, zero padded); u32 prop count, u32 (same as prop count), u32 (unknown);
 /// props (64 bytes each): float3 origin, float3 angles (pitch yaw roll), float scale, u16 model index, u8 solid,
 /// u8 flags, u16 skin, u16 cubemap index, float fade scale, float3 lighting origin, 4 x i8 cpu/gpu min/max levels,
-/// u32 diffuse modulation or collision flags, 4 unknown bytes; then a trailing u32 (0).
+/// u32 baked wind, 4 unknown bytes (0 on nearly all); then a trailing u32 (0).
+/// </para>
+/// <para>
+/// The baked wind moves plants and says nothing of their colour. It is the <c>wind_volume</c> around the prop: windDir,
+/// normalized, as its largest axis (bits 14-15, bit 13 when negative) and the other two, the later axis first, as 6 bits each
+/// (v * sqrt(2) * 31.5 + 32, from bit 0), windSpeed * 2.55 (bits 16-23), and probably 32 over windGustScale
+/// (bits 24-31). 0x820 is no wind. On five maps 72 to 98 % of the props with wind have exactly a volume's direction and speed; the
+/// rest are where volumes fade into each other. The instance's diffuseModulation is no tint of a prop either: lit shaders read
+/// only its alpha, to fade it out.
 /// </para>
 /// </summary>
 public sealed class MapEntities

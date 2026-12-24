@@ -540,6 +540,7 @@ partial class DxilShader
 					handles[i] = ((int)cls, r.Name, r.Space, (int)( ConstArg( v, 3 ) ?? r.Lower ));
 			}
 			bool IsUber( int handle ) => handles.TryGetValue( handle, out var h ) && h.Class == 2 && h.Name == "CBufUberStaticSingular";
+			bool IsInstance( int handle ) => handles.TryGetValue( handle, out var h ) && h.Name is "g_modelInst" or "CBufModelInstance";
 			bool IsCamera( int handle ) => handles.TryGetValue( handle, out var h ) && h.Class == 2 && h.Name == "CBufCommonPerCamera";
 
 			// Roots: sample coordinates (pixel shaders) and outputs (vertex shaders); uber constant reads.
@@ -668,6 +669,16 @@ partial class DxilShader
 							if ( IsCamera( agg.Operands[1] ) && offset == 12 ) { shader.Kinds[i] = Kind.Time; continue; }
 							// c_cameraOrigin: what camera-relative positions are made world positions with
 							if ( IsCamera( agg.Operands[1] ) && offset is 0 or 4 or 8 ) { shader.Kinds[i] = Kind.CameraOrigin; shader.Immediates[i] = offset / 4; continue; }
+						}
+						// The 3x3 of the instance's objectToCameraRelative (three float4 rows): its scale, which some UVs are multiplied by,
+						// from the instances' buffer or, drawn alone, the instance's own
+						var matrixRow = agg == null || v.Sub > 2 || !IsDxOp( agg ) || agg.Operands.Length < 2 || !IsInstance( agg.Operands[1] ) ? null
+							: OpCode( agg ) == 68 ? ConstArg( agg, 3 ) / 16 : OpCode( agg ) == 59 ? ConstArg( agg, 2 ) : null;
+						if ( matrixRow is >= 0 and < 3 )
+						{
+							shader.Kinds[i] = Kind.ObjectMatrix;
+							shader.Immediates[i] = matrixRow.Value * 3 + v.Sub;
+							continue;
 						}
 						shader.Kinds[i] = Kind.Unknown;
 						continue;

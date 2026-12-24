@@ -54,6 +54,10 @@ public struct ApexModel : ISurface
 	[Srgb( false )] Texture2D Occlusion2;
 	[Srgb( false )] Texture2D LayerBlend;
 
+	// What colours each layer's albedo: fine grain, or a map of a region's colours seen from above
+	[Srgb( false )] Texture2D Detail;
+	[Srgb( false )] Texture2D Detail2;
+
 	// Baked sky lightmap (rBSP lump 0x62): colour with an RGBM-style scale in alpha, and a world-space dominant direction
 	// whose length is its strength. Decoded as the game's world shaders do.
 	[Srgb( false )] Texture2D LightmapColor;
@@ -100,6 +104,14 @@ public struct ApexModel : ISurface
 	float4 R2BlendUvRotScale = float4( 1, 0, 0, 1 );       // where the blend mask is sampled, as R2Uv*
 	float3 R2BlendUvTranslate;
 	float R2BlendWorldUv;
+	float R2DetailMode;                                    // 0 none, 1 twice a factor of the albedo, 2 an overlay on it
+	float4 R2DetailUvRotScale = float4( 1, 0, 0, 1 );      // where the detail texture is sampled, as R2Uv*
+	float3 R2DetailUvTranslate;
+	float R2DetailWorldUv;
+	float R2Detail2Mode;                                   // the second layer's
+	float4 R2Detail2UvRotScale = float4( 1, 0, 0, 1 );
+	float3 R2Detail2UvTranslate;
+	float R2Detail2WorldUv;
 
 	// A texture set's coordinates: the mesh UV, or for world-projected terrain the world position seen from above (its
 	// meshes carry no texture UVs), through the shader's transform, scrolling with time for "Uv1at" shaders
@@ -128,6 +140,31 @@ public struct ApexModel : ISurface
 		return normalize( tangentNormal.x * normalize( tangentU ) + tangentNormal.y * normalize( tangentV ) + tangentNormal.z * i.Normal );
 	}
 
+	// A layer's albedo coloured by its detail texture, as the game's shaders do it: the texture's bytes as they are, less half
+	// a step, are twice a factor of the albedo, or an overlay (multiply, or screen where no channel is under a half) on its
+	// square root
+	float3 Detailed( SurfaceInput<Varyings> i, float3 albedo, MaterialTexture2D texture, float mode, float4 rotScale, float3 translate, float world )
+	{
+		if ( mode < 0.5 )
+			return albedo;
+		float2 uv = MapUv( i, rotScale, translate, world );
+		float3 detail;
+		if ( world > 0.5 && ( kSampleWithGradients || i.Gradients ) )
+		{
+			// Sample would take the mesh UV's gradients, which say nothing about a map laid over the world
+			float pixel = i.ViewDistance / max( i.ViewportSize.y, 1.0 );
+			detail = i.SampleGrad( texture, uv, rotScale.xz * pixel, rotScale.yw * pixel ).rgb;
+		}
+		else
+			detail = i.Sample( texture, uv ).rgb;
+		detail = saturate( detail - 0.5 / 255.0 );
+		if ( mode < 1.5 )
+			return albedo * detail * 2.0;
+		float3 root = sqrt( max( albedo, 0.0 ) );
+		float3 overlaid = any( detail < 0.5 ) ? root * detail * 2.0 : 1.0 - 2.0 * ( 1.0 - detail ) * ( 1.0 - root );
+		return overlaid * overlaid;
+	}
+
 	// How much of the second layer shows, by the game's shaders' blend: a the vertex alpha or z-up strength, mask the blend
 	// texture
 	float LayerAmount( float a, float mask )
@@ -147,7 +184,7 @@ public struct ApexModel : ISurface
 		// The material's UV transform; the emissive texture keeps the mesh's UVs
 		r.Uv = MapUv( i, R2UvRotScale, R2UvTranslate, R2WorldUv );
 		float4 color = i.Sample( Color, r.Uv );
-		color.rgb *= R2AlbedoTint.rgb;
+		color.rgb = Detailed( i, color.rgb, Detail, R2DetailMode, R2DetailUvRotScale, R2DetailUvTranslate, R2DetailWorldUv ) * R2AlbedoTint.rgb;
 		float2 xy = i.Sample( Normal, r.Uv ).rg * 2.0 - 1.0;
 		float gloss = i.Sample( Gloss, r.Uv ).r;
 		float3 specular = i.Sample( Specular, r.Uv ).rgb;
@@ -169,7 +206,8 @@ public struct ApexModel : ISurface
 				shown = 1.0 - blend;
 				blend = 0;
 			}
-			color.rgb = lerp( color.rgb, i.Sample( Color2, uv2 ).rgb * R2Layer2Tint.rgb, blend );
+			float3 color2 = Detailed( i, i.Sample( Color2, uv2 ).rgb, Detail2, R2Detail2Mode, R2Detail2UvRotScale, R2Detail2UvTranslate, R2Detail2WorldUv );
+			color.rgb = lerp( color.rgb, color2 * R2Layer2Tint.rgb, blend );
 			gloss = lerp( gloss, i.Sample( Gloss2, uv2 ).r, blend );
 			specular = lerp( specular, i.Sample( Specular2, uv2 ).rgb, blend );
 			r.Occlusion = lerp( r.Occlusion, i.Sample( Occlusion2, uv2 ).r, blend );

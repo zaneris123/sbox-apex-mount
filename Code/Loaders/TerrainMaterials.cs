@@ -41,6 +41,7 @@ internal sealed class TerrainMaterials
 		{
 			AlbedoTint = first.AlbedoTint,
 			UvTransform = first.Uv,
+			Detail = first.Detail,
 			SecondLayer = a == b ? null : Look( b ),
 		};
 		if ( source is null )
@@ -94,7 +95,7 @@ internal sealed class TerrainMaterials
 			if ( second )
 				return source.SecondLayer is { IsClear: false, AlbedoGuid: not 0 } layer ? Plain( layer ) : null;
 			return source.AlbedoGuid == 0 ? null : Plain( new MaterialLayer( source.AlbedoGuid, source.NormalGuid, source.RoughnessOrGlossGuid, source.SpecularGuid, source.AmbientOcclusionGuid,
-				0, LayerBlendMode.VertexAlpha, (1, 1, 0), 0, source.AlbedoTint, source.UvTransform, TextureUvMapping.Identity ) );
+				0, LayerBlendMode.VertexAlpha, (1, 1, 0), 0, source.AlbedoTint, source.UvTransform, TextureUvMapping.Identity, Detail: source.Detail ) );
 		}
 		catch ( Exception e ) when ( e.IsUnreadable() )
 		{

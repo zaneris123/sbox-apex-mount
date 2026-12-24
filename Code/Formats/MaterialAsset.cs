@@ -102,8 +102,11 @@ public enum LayerBlendMode
 /// <param name="LayerBlendUv">Where the blend mask is sampled, as <paramref name="AlbedoUv"/>.</param>
 /// <param name="BlendsToClear">There is no second layer: the blend fades the material out ("_b2t", blend to transparent: snow and
 /// dirt laid over a road). The game's opacity is the albedo's alpha times 1 - blend.</param>
+/// <param name="DetailUv">Where the detail texture is sampled, as <paramref name="AlbedoUv"/>; null without one.</param>
+/// <param name="Detail2Uv">Where the second layer's detail texture is sampled, as <paramref name="AlbedoUv"/>.</param>
 public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, bool AlphaEdgeFade, bool AlphaDistanceFade, bool AlphaModulatesEmissive,
-	LayerBlendMode LayerBlend = LayerBlendMode.None, TextureUvMapping? Albedo2Uv = null, TextureUvMapping? LayerBlendUv = null, bool BlendsToClear = false );
+	LayerBlendMode LayerBlend = LayerBlendMode.None, TextureUvMapping? Albedo2Uv = null, TextureUvMapping? LayerBlendUv = null, bool BlendsToClear = false,
+	TextureUvMapping? DetailUv = null, TextureUvMapping? Detail2Uv = null );
 
 /// <summary>
 /// A matl asset (version 23, header size 0xC8).
@@ -473,6 +476,13 @@ public sealed class MaterialAsset
 	public (float R, float G, float B) AlbedoTint2 => HasUberBuffer ? (F( 0x194 ), F( 0x198 ), F( 0x19C )) : (1f, 1f, 1f);
 
 	/// <summary>
+	/// c_uberFeatureFlags (0x180), bit 1 for the first layer and 2 for the second: the detail texture is an overlay on the
+	/// albedo rather than twice a factor of it. Shaders made for only one of the two agree with the flag (all 976 uses in six paks).
+	/// </summary>
+	public bool DetailIsOverlay( bool secondLayer ) =>
+		HasUberBuffer && (BinaryPrimitives.ReadUInt32LittleEndian( ConstantBuffer.AsSpan( 0x180 ) ) & (secondLayer ? 4u : 2u)) != 0;
+
+	/// <summary>
 	/// What the material's shader set does with its uber constants, read from the shaders' code (see
 	/// <see cref="DxilShader"/>), as Facepunch's Titanfall 2 support reads it from Respawn's shader set names (Apex's sets
 	/// are unnamed): where the pixel shader samples the albedo, and whether it reads the alpha edge fade, the alpha
@@ -504,6 +514,8 @@ public sealed class MaterialAsset
 			layerBlend,
 			secondLayer ? Uv( TextureRole.Albedo2 ) : null,
 			layered ? Uv( TextureRole.LayerBlend ) : null,
-			layered && !secondLayer );
+			layered && !secondLayer,
+			Uv( TextureRole.Detail ),
+			secondLayer ? Uv( TextureRole.Detail2 ) : null );
 	}
 }

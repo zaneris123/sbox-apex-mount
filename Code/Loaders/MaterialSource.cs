@@ -91,7 +91,17 @@ public interface IMaterialSource
 
 	/// <summary>The second texture layer of a blend material ("_bm"), or null.</summary>
 	MaterialLayer SecondLayer => null;
+
+	/// <summary>The texture that colours the albedo, or null.</summary>
+	MaterialDetail Detail => null;
 }
+
+/// <summary>
+/// A detail texture, which colours the albedo where <paramref name="Uv"/> puts it: grain at the mesh's UVs, or a map of a
+/// whole region's colours seen from above, which makes grass, rocks and ground of one place match. Half grey changes
+/// nothing. <paramref name="IsOverlay"/>: see <see cref="MaterialAsset.DetailIsOverlay"/>.
+/// </summary>
+public sealed record MaterialDetail( ulong Guid, TextureUvMapping Uv, bool IsOverlay );
 
 /// <summary>
 /// A blend material's second layer: its textures (0 where absent) and how it's mixed over the first. The game's shaders
@@ -100,7 +110,8 @@ public interface IMaterialSource
 /// <paramref name="IsClear"/>, there's nothing in the layer: the first fades out instead.
 /// </summary>
 public sealed record MaterialLayer( ulong AlbedoGuid, ulong NormalGuid, ulong GlossGuid, ulong SpecularGuid, ulong AmbientOcclusionGuid,
-	ulong BlendMaskGuid, LayerBlendMode Mode, (float Max, float Min, float Scale) ZUp, float Ramp, (float R, float G, float B) AlbedoTint, TextureUvMapping Uv, TextureUvMapping BlendUv, bool IsClear = false );
+	ulong BlendMaskGuid, LayerBlendMode Mode, (float Max, float Min, float Scale) ZUp, float Ramp, (float R, float G, float B) AlbedoTint, TextureUvMapping Uv, TextureUvMapping BlendUv, bool IsClear = false,
+	MaterialDetail Detail = null );
 
 internal static class MaterialSource
 {
@@ -122,6 +133,9 @@ internal static class MaterialSource
 		var blends = state?.Blends ?? m.IsTranslucent;
 		// What the shader set does with the uber constants, from the shaders' code (Apex's shader sets have no names).
 		var use = m.ReadShaderUse( Lookup );
+		// Unlit effects lay detail textures over each other in ways of their own.
+		MaterialDetail Detail( TextureRole role, TextureUvMapping? uv ) => uv is { } at && !m.IsUnlitEffect && m.GetTexture( role ) is not 0 and var texture
+			? new MaterialDetail( texture, at, m.DetailIsOverlay( role == TextureRole.Detail2 ) ) : null;
 		// Apex stores gloss, not roughness.
 		return new Adapter( m.Name, m.TextureGuids, m.AlbedoGuid, m.NormalGuid, m.GlossGuid, true, m.SpecularGuid, m.AmbientOcclusionGuid,
 			m.AlphaTestReference, m.OpacityGuid, m.GetTexture( TextureRole.AnisoSpecDir ) != 0, blends && state?.IsAdditive != true,
@@ -141,8 +155,10 @@ internal static class MaterialSource
 			SecondLayer = use.LayerBlend != LayerBlendMode.None
 				? new MaterialLayer( m.GetTexture( TextureRole.Albedo2 ), m.GetTexture( TextureRole.Normal2 ), m.GetTexture( TextureRole.Gloss2 ),
 					m.GetTexture( TextureRole.Specular2 ), m.GetTexture( TextureRole.AmbientOcclusion2 ), m.GetTexture( TextureRole.LayerBlend ),
-					use.LayerBlend, m.ZUpBlend, m.LayerBlendRamp, m.AlbedoTint2, use.Albedo2Uv ?? TextureUvMapping.Identity, use.LayerBlendUv ?? TextureUvMapping.Identity, use.BlendsToClear )
+					use.LayerBlend, m.ZUpBlend, m.LayerBlendRamp, m.AlbedoTint2, use.Albedo2Uv ?? TextureUvMapping.Identity, use.LayerBlendUv ?? TextureUvMapping.Identity, use.BlendsToClear,
+					Detail( TextureRole.Detail2, use.Detail2Uv ) )
 				: null,
+			Detail = Detail( TextureRole.Detail, use.DetailUv ),
 		};
 	}
 
@@ -163,5 +179,6 @@ internal static class MaterialSource
 		public (float Exponent, float Inner, float Outer)? AlphaEdgeFade { get; init; }
 		public (float Scale, float Bias)? AlphaDistanceFade { get; init; }
 		public MaterialLayer SecondLayer { get; init; }
+		public MaterialDetail Detail { get; init; }
 	}
 }

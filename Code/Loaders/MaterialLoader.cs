@@ -62,6 +62,7 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		s.AlbedoGuid, s.NormalGuid, s.RoughnessOrGlossGuid, s.IsHair ? 0 : s.SpecularGuid, s.AmbientOcclusionGuid, s.CavityGuid,
 		s.EmissiveGuid, s.OpacityGuid, s.SecondLayer?.AlbedoGuid ?? 0, s.SecondLayer?.NormalGuid ?? 0, s.SecondLayer?.GlossGuid ?? 0,
 		s.SecondLayer?.SpecularGuid ?? 0, s.SecondLayer?.AmbientOcclusionGuid ?? 0, s.SecondLayer?.BlendMaskGuid ?? 0,
+		s.Detail?.Guid ?? 0, s.SecondLayer?.Detail?.Guid ?? 0,
 	];
 
 	/// <summary>
@@ -101,6 +102,7 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		// as Facepunch's does for Titanfall 2's "Uv1" shader sets. It takes a fixed offset or a scroll rate, not both: a
 		// scrolling texture's fixed offset only shifts its phase.
 		SetUv( material, "", source.UvTransform );
+		SetDetail( "", source.Detail );
 
 		// A blend material's second layer, mixed over the first by the blend mask and its mode. Each layer
 		// and the mask are sampled where the shader samples them (world-projected terrain, a tiled mask, ...).
@@ -120,6 +122,7 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 			material.Set( "g_vR2Layer2Tint", new Vector4( layer.AlbedoTint.R, layer.AlbedoTint.G, layer.AlbedoTint.B, mask is null ? 0 : layer.Ramp ) );
 			SetUv( material, "Layer2", layer.Uv );
 			SetUv( material, "Blend", layer.BlendUv );
+			SetDetail( "2", layer.Detail );
 		}
 		if ( source.AlphaEdgeFade is { } edge )
 			material.Set( "g_vR2AlphaEdgeFade", new Vector4( edge.Exponent, edge.Inner, edge.Outer, 1 ) );
@@ -148,6 +151,15 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 			material.SetFeature( "F_R2DECAL", 1 );
 		SetProbeLit( material, true );
 		return material;
+
+		void SetDetail( string layer, MaterialDetail detail )
+		{
+			if ( detail is null || Get( detail.Guid ) is not { } texture )
+				return;
+			material.Set( $"g_tDetail{layer}", texture );
+			material.Set( $"g_flR2Detail{layer}Mode", detail.IsOverlay ? 2f : 1f );
+			SetUv( material, $"Detail{layer}", detail.Uv );
+		}
 	}
 
 	/// <summary>
