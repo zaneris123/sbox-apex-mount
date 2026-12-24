@@ -58,6 +58,13 @@ were tested, and there will be rough edges.
   against a map or prop says so in its `Surface`: its name is Apex's ("snow", "metalgrate"), its tags are the names of the
   surfaces it's a kind of ("asphalt" is "rock" and "concrete"), and its base is the s&box surface most like it, for sounds and
   effects. They all have the friction of s&box's default surface.
+- **Particle effects** as prefabs (`mount://apex/particles/<group>/<name>.prefab`), grouped by their name: muzzle flashes,
+  impacts, explosions, trails. They're made of s&box's own particle components, plus a few of the mount's for what those can't do
+  (where particles start, forces, ropes). The 8,400 effects that no other one uses are listed; the parts they're made of, and
+  a map's own effects once the map is loaded, load by name alone: `mount://apex/particles/<name>.prefab`. Impacts point
+  along their up axis, muzzle flashes and beams along forward. What the game moves or colors an effect with are its control
+  points: objects in the prefab named `control point 1` and so on. A few take a color as their local position, red,
+  green and blue from 0 to 255.
 - **Patches**: paks are read as the game has them, with their newest patch applied.
 
 ## What it doesn't do (yet)
@@ -70,7 +77,12 @@ were tested, and there will be rough edges.
   setting that isn't known, and one without a header.
 - **Sound events aren't read**: which sounds the game picks and mixes for an event, how loud, and which ones loop. Sounds
   whose name says that they loop (`_lp`, `loop`) do so as a whole.
-- **Unlit effects** (glows, light shafts, particles, holograms) aren't drawn.
+- **Unlit effects** (glows, light shafts, holograms) aren't drawn on models and maps.
+- **Particle effects are close, not exact.** About half of the 30,700 particle systems that draw something are converted with
+  everything they do, a quarter with something left out or simplified, and a fifth aren't drawn: those whose particles are
+  meshes with an unlit effect material, and heat haze and shock waves, which bend what's behind them. Also missing: decals, colors that
+  move along a ramp, a second texture over the first, and pulsing that goes on for as long as the effect does. Noise is
+  random instead, and what depends on the distance to the player is as it is at 500 units.
 - **Faded world overlays**: decals and blend layers that fade by vertex alpha (drips, worn ground patches, bolt
   decals) are drawn faded by it, as blended surfaces; the vertex colour's RGB isn't used. Glass, signs and painted
   decals are drawn as they are.

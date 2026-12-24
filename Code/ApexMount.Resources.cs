@@ -64,6 +64,15 @@ partial class GameMount
 		catch ( Exception e ) when ( e.IsUnreadable() ) { return false; }
 	} );
 
+	/// <summary>A particle effect ("efct" asset) by GUID from any indexed pak, or null when there is none.</summary>
+	internal EffectAsset ReadEffect( ulong guid ) =>
+		TryFindAsset( guid, out var pakName, out var asset ) && EffectAsset.CanRead( asset ) ? EffectAsset.Read( GetPak( pakName ), asset ) : null;
+
+	/// <summary>What a particle material draws sprites with, by its GUID, or null when no indexed pak has it.</summary>
+	internal SpriteMaterial GetEffectMaterial( ulong guid ) =>
+		TryFindAsset( guid, out var pakName, out var asset ) && MaterialAsset.CanRead( asset )
+			? SpriteMaterial.Read( GetPak( pakName ), asset, g => TryFindAsset( g, out var pak, out var a ) ? (GetPak( pak ), a) : null ) : null;
+
 	/// <summary>Remembers a model name read at registration, for <see cref="GetModel(string)"/> and <see cref="FindModelGuid"/>.</summary>
 	internal void RememberModelName( ulong guid, string name )
 	{

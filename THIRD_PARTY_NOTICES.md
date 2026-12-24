@@ -21,7 +21,9 @@ decodes the format with the ooz port above.
 ## Facepunch sbox-mounts
 
 `Assets/shaders/apex/apex_model.shader` is adapted from `r2_model.shader`, and the material and map lighting code follows
-the approach of the Titanfall 2 support (`SourceEngine/Code/Formats/Respawn/`), in Facepunch's sbox-mounts.
+the approach of the Titanfall 2 support (`SourceEngine/Code/Formats/Respawn/`), in Facepunch's sbox-mounts. How particle
+effects become s&box components (`Code/Loaders/Effect*.cs`, `Code/Components/EffectRope.cs`) follows its Source particles
+(`SourceEngine/Code/Resource/Particle.cs`).
 
 - Source: https://github.com/Facepunch/sbox-mounts
 - Copyright (c) 2025 Facepunch Studios Ltd

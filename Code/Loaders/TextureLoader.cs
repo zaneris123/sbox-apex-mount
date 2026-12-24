@@ -24,7 +24,7 @@ internal sealed class TextureLoader( string pakName, ulong guid ) : ResourceLoad
 	/// s&amp;box has no separate sRGB block formats, so both halves of each pair map to the same one (as the
 	/// Titanfall 2 mount does).
 	/// </summary>
-	static ImageFormat GetFormat( int format ) => format switch
+	internal static ImageFormat GetFormat( int format ) => format switch
 	{
 		0 or 1 => ImageFormat.DXT1,
 		2 or 3 => ImageFormat.DXT3,
