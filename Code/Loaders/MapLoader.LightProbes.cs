@@ -61,8 +61,8 @@ partial class MapLoader
 
 	/// <summary>
 	/// Native light probe volumes for whatever has no lighting of its own (static and dynamic props, characters):
-	/// 2048-unit bricks wherever the map has probes, joined into larger boxes where they adjoin, each an 8x8x8 grid taking
-	/// the probe of its nearest sample point (the game looks probes up by Voronoi cell), lit as the model shaders light a probe: bounce SH, the sky, and its static
+	/// 2048-unit bricks wherever the map has probes, each an 8x8x8 grid taking the probe of its nearest sample point (the
+	/// game looks probes up by Voronoi cell), lit as the model shaders light a probe: bounce SH, the sky, and its static
 	/// lights, all folded into an ambient cube, with the probe's sun visibility for the sun. Returns whether any were made.
 	/// </summary>
 	bool BuildLightProbeVolumes( MapAsset bsp, GameObject world )
@@ -84,25 +84,19 @@ partial class MapLoader
 
 		var atlas = new ProbeAtlas( $"apex/maps/{MapName}" );
 		var root = new GameObject( false, "light probe volumes" ) { Parent = world };
+		var counts = new Vector3Int( ProbeCells, ProbeCells, ProbeCells );
 		// The sun is indexed light 0 (ConfigureSunForProbes). The game's model shaders light a model with the sun whenever
 		// its probe's sun visibility (skyDirSunVis.w) is above zero, shadowed by the cascades, and only use that visibility
 		// past the last cascade. Probes store it as 8192 (lit) or small (shadowed, gate still open), so in cascade range
 		// every probe gets the whole sun and the cascades decide.
 		int[] sunLight = [0, -1, -1, -1];
-		var boxes = ProbeBoxes( points.Bricks );
-		var boxData = boxes.Select( box => new ProbeTextureData( box.Size * ProbeCells ) ).ToArray();
-		var brickList = boxes.SelectMany( ( box, index ) => box.Bricks().Select( brick => (Brick: brick, Box: index) ) ).ToArray();
+		var brickList = points.Bricks.ToArray();
+		var bricksData = new ProbeTextureData[brickList.Length];
 		Sandbox.Utility.Parallel.For( 0, brickList.Length, b =>
 		{
-			var (brick, boxIndex) = brickList[b];
-			var mins = new Vector3( brick.X, brick.Y, brick.Z ) * ProbeBrick;
-			var window = points.Window( brick );
-			var (boxMins, boxSize) = boxes[boxIndex];
-			var data = boxData[boxIndex];
-			// The brick's first probe in its box, and how far apart the box's rows and layers are
-			var row = boxSize.x * ProbeCells;
-			var layer = row * boxSize.y * ProbeCells;
-			var first = (brick.X - boxMins.x + row * (brick.Y - boxMins.y) + layer * (brick.Z - boxMins.z)) * ProbeCells;
+			var mins = new Vector3( brickList[b].Item1, brickList[b].Item2, brickList[b].Item3 ) * ProbeBrick;
+			var window = points.Window( brickList[b] );
+			var data = new ProbeTextureData( counts );
 			var cube = new Vector3[6];
 			var sunStrength = new float[4];
 			for ( var z = 0; z < ProbeCells; z++ )
@@ -118,17 +112,18 @@ partial class MapLoader
 							ProbeCube( probe, position, skyColor, worldLights, resolve, cube );
 							sunStrength[0] = BitConverter.ToInt16( probe[30..] ) > 0 ? 1 : 0;
 						}
-						data.Write( first + x + row * y + layer * z, cube, sunLight, sunStrength );
+						data.Write( x + ProbeCells * (y + ProbeCells * z), cube, sunLight, sunStrength );
 					}
+			bricksData[b] = data;
 		} );
-		for ( var b = 0; b < boxes.Count; b++ )
+		for ( var b = 0; b < brickList.Length; b++ )
 		{
-			var (mins, size) = boxes[b];
-			var extents = new Vector3( size.x, size.y, size.z ) * (ProbeBrick / 2f);
-			var go = new GameObject( false, $"light probes {mins.x} {mins.y} {mins.z}" ) { Parent = root, LocalPosition = new Vector3( mins.x, mins.y, mins.z ) * ProbeBrick + extents };
+			var (bx, by, bz) = brickList[b];
+			var mins = new Vector3( bx, by, bz ) * ProbeBrick;
+			var go = new GameObject( false, $"light probes {bx} {by} {bz}" ) { Parent = root, LocalPosition = mins + ProbeBrick / 2f };
 			var volume = go.AddComponent<LightProbeVolume>();
-			volume.Bounds = new BBox( -extents, extents );
-			atlas.Add( volume, size * ProbeCells, boxData[b] );
+			volume.Bounds = new BBox( new Vector3( -ProbeBrick / 2f ), new Vector3( ProbeBrick / 2f ) );
+			atlas.Add( volume, counts, bricksData[b] );
 			go.Enabled = true;
 		}
 		atlas.Finish();
@@ -136,50 +131,6 @@ partial class MapLoader
 		_probeTextures.AddRange( atlas.Textures );
 		root.Enabled = true;
 		return true;
-	}
-
-	/// <summary>Bricks filling a box: its first, and how many there are each way.</summary>
-	readonly record struct ProbeBox( Vector3Int Mins, Vector3Int Size )
-	{
-		public IEnumerable<(int X, int Y, int Z)> Bricks()
-		{
-			for ( var z = 0; z < Size.z; z++ )
-				for ( var y = 0; y < Size.y; y++ )
-					for ( var x = 0; x < Size.x; x++ )
-						yield return (Mins.x + x, Mins.y + y, Mins.z + z);
-		}
-	}
-
-	/// <summary>
-	/// The bricks joined into as few boxes as a greedy pass finds, without taking in any place that has no brick. The
-	/// renderer looks through every volume for each object, and only draws objects lit by the same one together.
-	/// </summary>
-	static List<ProbeBox> ProbeBoxes( IEnumerable<(int X, int Y, int Z)> bricks )
-	{
-		var left = bricks.ToHashSet();
-		var boxes = new List<ProbeBox>();
-		foreach ( var (x, y, z) in left.OrderBy( b => b.Z ).ThenBy( b => b.Y ).ThenBy( b => b.X ).ToArray() )
-		{
-			if ( !left.Contains( (x, y, z) ) )
-				continue;
-			var box = new ProbeBox( new Vector3Int( x, y, z ), new Vector3Int( 1, 1, 1 ) );
-			// Grows a brick at a time each way in turn, so it stays compact
-			for ( var grew = true; grew; )
-			{
-				grew = false;
-				foreach ( var step in new[] { new Vector3Int( 1, 0, 0 ), new Vector3Int( 0, 1, 0 ), new Vector3Int( 0, 0, 1 ) } )
-				{
-					var larger = box with { Size = box.Size + step };
-					if ( larger.Size.z * ProbeCells > ProbeAtlas.MaxVolumeDepth || !larger.Bricks().All( left.Contains ) )
-						continue;
-					box = larger;
-					grew = true;
-				}
-			}
-			left.ExceptWith( box.Bricks() );
-			boxes.Add( box );
-		}
-		return boxes;
 	}
 
 	/// <summary>The map's probe sample points, for finding the one nearest a position. Lookups are thread-safe.</summary>
