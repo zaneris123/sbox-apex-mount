@@ -33,22 +33,13 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 	/// <summary>The engine's error material, for slots that can't be resolved.</summary>
 	internal static Material ErrorMaterial => Material.Load( "materials/error.vmat" );
 
-	/// <summary>Builds the material: <see cref="Prepare"/> then <see cref="Finish"/>.</summary>
+	/// <summary>Builds the material: reads its textures (see <see cref="GameMount.Prefetch"/> to do so ahead), then <see cref="Finish"/>.</summary>
 	internal static Material Create( GameMount mount, IMaterialSource source, string name )
-	{
-		Prepare( mount, source );
-		return Finish( mount, source, name );
-	}
-
-	/// <summary>
-	/// The CPU half of building a material: reads the textures it binds (their mips, not decoded) so a map can prepare its
-	/// materials in parallel. Thread-safe.
-	/// </summary>
-	internal static void Prepare( GameMount mount, IMaterialSource source )
 	{
 		foreach ( var texture in Textures( source ) )
 			if ( texture != 0 )
 				mount.PrefetchTexture( texture );
+		return Finish( mount, source, name );
 	}
 
 	/// <summary>
@@ -66,7 +57,7 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 	}
 
 	/// <summary>The textures a material binds; see <see cref="Finish"/>.</summary>
-	static ulong[] Textures( IMaterialSource s ) =>
+	internal static ulong[] Textures( IMaterialSource s ) =>
 	[
 		s.AlbedoGuid, s.NormalGuid, s.RoughnessOrGlossGuid, s.IsHair ? 0 : s.SpecularGuid, s.AmbientOcclusionGuid, s.CavityGuid,
 		s.EmissiveGuid, s.OpacityGuid, s.SecondLayer?.AlbedoGuid ?? 0, s.SecondLayer?.NormalGuid ?? 0, s.SecondLayer?.GlossGuid ?? 0,

@@ -26,11 +26,11 @@ partial class DxilShader
 		readonly List<(int Kind, int Width, int[] Elements)> _types = new();
 
 		// Values in LLVM numbering: module globals and functions, constants, then the function's instructions.
-		readonly List<Value> _values = new();
+		readonly List<Value> _values = new( 2048 );
 		readonly Dictionary<int, string> _names = new();
 
 		// Metadata: string, value index (long), or node operand list (ids + 1, 0 = null).
-		readonly List<object> _md = new();
+		readonly List<object> _md = new( 2048 );
 		readonly Dictionary<string, int[]> _named = new();
 
 		bool _sawFunction;

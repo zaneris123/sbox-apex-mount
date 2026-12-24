@@ -136,6 +136,9 @@ internal static class ModelSource
 		return new Adapter( m.Name, bones, m.BodyParts.Select( p => p.Name ).ToArray(), meshes, materials, switches, animations, skins, ReadCollision( m ), ReadHitboxes( m ) );
 	}
 
+	/// <summary>The materials of a model, all its skins', without reading the rest of it.</summary>
+	public static IReadOnlyList<ulong> ReadMaterials( RPak pak, RPak.Asset asset ) => ModelAsset.CanRead( asset ) ? ModelAsset.Read( pak, asset ).MaterialGuids : [];
+
 	/// <summary>The model's collision; without it when it can't be read, as the model is still worth having.</summary>
 	static ModelCollision ReadCollision( ModelAsset m )
 	{

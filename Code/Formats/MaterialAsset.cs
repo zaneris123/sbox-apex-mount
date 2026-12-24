@@ -271,6 +271,10 @@ public sealed class MaterialAsset
 			SlotRoles[i] = DefaultSlotRole( i );
 	}
 
+	/// <summary>A material's shader set, from its header alone; 0 for a material that can't be read.</summary>
+	public static ulong ReadShaderSet( RPak pak, RPak.Asset asset ) =>
+		CanRead( asset ) ? BinaryPrimitives.ReadUInt64LittleEndian( pak.Read( asset.Header, SupportedHeaderSize ).AsSpan( 0x58 ) ) : 0;
+
 	static ulong[] ReadGuids( RPak pak, RPak.PagePtr pointer, int count )
 	{
 		var result = new ulong[count];

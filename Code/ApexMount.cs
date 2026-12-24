@@ -85,6 +85,7 @@ public sealed partial class GameMount : BaseGameMount
 			_indexedPaks.Clear();
 			_modelNames.Clear();
 			_namedModels.Clear();
+			_unnamedModels.Clear();
 		}
 		_indexBuilt = false;
 		_models.Clear();

@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace ApexMount.Formats;
@@ -24,6 +25,8 @@ public static class ShaderSetReflection
 	{
 		lock ( Cache )
 			Cache.Clear();
+		lock ( Names )
+			Names.Clear();
 		lock ( Shaders )
 			Shaders.Clear();
 	}
@@ -46,7 +49,7 @@ public static class ShaderSetReflection
 				var h = s.Pak.Read( s.Asset.Header, s.Asset.HeaderSize );
 				foreach ( var offset in new[] { 0x48, 0x40 } )
 				{
-					var names = ReadShaderBytecode( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( offset ) ), lookup ) is { } bytecode ? DxilShader.ReadTextureNames( bytecode ) : null;
+					var names = ReadTextureNames( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( offset ) ), lookup );
 					if ( names == null )
 						continue;
 					result ??= new Dictionary<int, string>();
@@ -81,6 +84,61 @@ public static class ShaderSetReflection
 		if ( !code.IsValid || code.Index >= pak.PageCount || size < 32 || code.Offset + (long)size > pak.PageSize( code.Index ) )
 			return null;
 		return pak.Read( code, size );
+	}
+
+	/// <summary>
+	/// Reads the shaders of these sets ahead, each once, those near each other in their pak together. What can't be read is
+	/// left for whoever needs it.
+	/// </summary>
+	public static void ReadAhead( IEnumerable<ulong> shaderSets, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup, Action<int, Action<int>> parallelFor )
+	{
+		var shaders = new HashSet<ulong>();
+		foreach ( var guid in shaderSets )
+		{
+			try
+			{
+				if ( lookup( guid ) is not { } set || set.Asset.TypeName != "shds" || set.Asset.HeaderSize < 0x50 )
+					continue;
+				var h = set.Pak.Read( set.Asset.Header, 0x50 );
+				shaders.Add( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( 0x40 ) ) );
+				shaders.Add( BinaryPrimitives.ReadUInt64LittleEndian( h.AsSpan( 0x48 ) ) );
+			}
+			catch ( Exception e ) when ( IsUnreadable( e ) ) { }
+		}
+		var ordered = shaders.Select( g => (Guid: g, Found: lookup( g )) ).Where( s => s.Found is not null )
+			.Select( s => (s.Guid, s.Found.Value.Pak, s.Found.Value.Asset.Data) )
+			.OrderBy( s => s.Pak.Name, StringComparer.Ordinal ).ThenBy( s => s.Pak.BlockOf( s.Data ) ).ThenBy( s => s.Data.Index ).ThenBy( s => s.Data.Offset )
+			.Select( s => s.Guid ).ToArray();
+		parallelFor( ordered.Length, i =>
+		{
+			try
+			{
+				if ( ReadShaderBytecode( ordered[i], lookup ) is not { } bytecode )
+					return;
+				Keep( Names, ordered[i], DxilShader.ReadTextureNames( bytecode ) );
+				Keep( Shaders, ordered[i], DxilShader.Read( bytecode ) );
+			}
+			catch ( Exception e ) when ( IsUnreadable( e ) ) { }
+		} );
+	}
+
+	static bool IsUnreadable( Exception e ) => e is IOException or InvalidDataException or NotSupportedException;
+
+	static void Keep<T>( Dictionary<ulong, T> cache, ulong guid, T value )
+	{
+		lock ( cache )
+			cache[guid] = value;
+	}
+
+	/// <summary>The texture names of single shaders that were read ahead; null for one that has none.</summary>
+	static readonly Dictionary<ulong, Dictionary<int, string>> Names = new();
+
+	static Dictionary<int, string> ReadTextureNames( ulong shader, Func<ulong, (RPak Pak, RPak.Asset Asset)?> lookup )
+	{
+		lock ( Names )
+			if ( Names.TryGetValue( shader, out var names ) )
+				return names;
+		return ReadShaderBytecode( shader, lookup ) is { } bytecode ? DxilShader.ReadTextureNames( bytecode ) : null;
 	}
 
 	static readonly Dictionary<ulong, DxilShader> Shaders = new();

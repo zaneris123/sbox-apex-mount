@@ -76,6 +76,28 @@ public sealed class RPak
 		foreach ( var older in _older )
 			older.Oodle?.ReleaseCache();
 	}
+
+	/// <summary>
+	/// The pages that hold asset headers, once read. They're few and small (190 of common.rpak's 19,597, 12 MB) but lie all
+	/// over the pak, and every asset starts at its header: without these, finding a material's textures decompresses a block
+	/// for each.
+	/// </summary>
+	private readonly byte[][] _headerPages;
+	private readonly bool[] _isHeaderPage;
+
+	/// <summary>Reads all of the pak's asset headers ahead, for a load that needs many of its assets.</summary>
+	public void KeepHeaders( Action<int, Action<int>> parallelFor ) =>
+		ForEachByBlock( _pages.Length, i => new PagePtr( _isHeaderPage[i] && _headerPages[i] is null ? i : -1, 0 ), parallelFor, i =>
+		{
+			// A page that can't be read is left for whoever needs something in it, who says what that was.
+			try { HeaderPage( i ); }
+			catch ( Exception ) { }
+		} );
+
+	/// <summary>Frees the asset headers. Call when a big load is done; they're read again when needed.</summary>
+	public void ReleaseHeaders() => Array.Clear( _headerPages );
+
+	private byte[] HeaderPage( int index ) => _headerPages[index] ??= ReadAt( _pages[index], _pageSizes[index] );
 	private readonly long[] _pages;
 	private readonly int[] _pageSizes;
 
@@ -189,7 +211,8 @@ public sealed class RPak
 		_pageAreaStart = tableStart + tableSize + editSize;
 		_pageSizes = new int[pages];
 		_pages = new long[pages];
-		var pageIsHeader = new bool[pages];
+		var pageIsHeader = _isHeaderPage = new bool[pages];
+		_headerPages = new byte[pages][];
 		var end = _pageAreaStart;
 		long ownPages = 0;
 		for ( var i = 0; i < pages; i++ )
@@ -343,10 +366,23 @@ public sealed class RPak
 	public int PageCount => _pages.Length;
 	public int PageSize( int index ) => _pageSizes[index];
 
-	public byte[] Read( PagePtr pointer, int length ) => ReadAt( Position( pointer, length ), length );
+	public byte[] Read( PagePtr pointer, int length )
+	{
+		Position( pointer, length );
+		var result = new byte[length];
+		Read( pointer, result );
+		return result;
+	}
 
 	/// <summary>As above, filling <paramref name="destination"/>.</summary>
-	public void Read( PagePtr pointer, Span<byte> destination ) => ReadAt( Position( pointer, destination.Length ), destination );
+	public void Read( PagePtr pointer, Span<byte> destination )
+	{
+		var position = Position( pointer, destination.Length );
+		if ( _isHeaderPage[pointer.Index] )
+			HeaderPage( pointer.Index ).AsSpan( pointer.Offset, destination.Length ).CopyTo( destination );
+		else
+			ReadAt( position, destination );
+	}
 
 	private long Position( PagePtr pointer, int length )
 	{
@@ -366,8 +402,8 @@ public sealed class RPak
 		var groups = Enumerable.Range( 0, count )
 			.Select( i => (Index: i, Pointer: pointer( i )) )
 			.Where( x => x.Pointer.IsValid && x.Pointer.Index < _pages.Length )
-			.Select( x => (x.Index, Position: _pages[x.Pointer.Index] + x.Pointer.Offset) )
-			.GroupBy( x => (x.Position - HeaderSize) / OodleBlockReader.DefaultBlockSize )
+			.Select( x => (x.Index, x.Pointer, Position: _pages[x.Pointer.Index] + x.Pointer.Offset) )
+			.GroupBy( x => BlockOf( x.Pointer ) )
 			.Select( g => g.OrderBy( x => x.Position ).Select( x => x.Index ).ToArray() )
 			.ToArray();
 		void Group( int g )
@@ -380,6 +416,19 @@ public sealed class RPak
 				Group( g );
 		else
 			parallelFor( groups.Length, Group );
+	}
+
+	/// <summary>A number for the Oodle block a pointer points into: what's in the same block is quick to read together. -1 for an invalid one.</summary>
+	public long BlockOf( PagePtr pointer )
+	{
+		if ( !pointer.IsValid || pointer.Index >= _pages.Length )
+			return -1;
+		var position = _pages[pointer.Index] + pointer.Offset;
+		if ( Patch is null || position < _pageAreaStart )
+			return (position - HeaderSize) / OodleBlockReader.DefaultBlockSize;
+		var (input, within) = Patch.Source( position - _pageAreaStart );
+		return input == 0 ? (_pageAreaStart + within - HeaderSize) / OodleBlockReader.DefaultBlockSize
+			: ((long)input << 32) + within / OodleBlockReader.DefaultBlockSize;
 	}
 
 	public PagePtr ReadPointer( PagePtr pointer, int offset )

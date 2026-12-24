@@ -103,7 +103,8 @@ partial class GameMount
 			if ( !_indexedPaks.Add( name ) )
 				return;
 			foreach ( var asset in pak.Assets )
-				_guidIndex.TryAdd( asset.Guid, (name, asset) );
+				if ( _guidIndex.TryAdd( asset.Guid, (name, asset) ) && asset.Type == Mdl )
+					_unnamedModels.Add( (name, asset) );
 		}
 	}
 

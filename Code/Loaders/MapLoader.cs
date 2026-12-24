@@ -160,13 +160,16 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 				models.Add( Host.FindModelGuid( name.Replace( '\\', '/' ) ) );
 		var materials = (map.WorldMeshes ?? []).Select( w => w.MaterialGuid ).Where( g => g != 0 ).ToHashSet();
 
+		models.Remove( 0 );
+		Host.PrefetchSources( models, materials );
+
 		foreach ( var batch in Host.InPakOrder( materials ).Chunk( PrefetchBatch ) )
 		{
 			Host.Prefetch( [], batch );
 			foreach ( var guid in batch )
 				_prefetched.Add( Host.GetMaterial( guid ) );
 		}
-		foreach ( var batch in Host.InPakOrder( models.Where( g => g != 0 ) ).Chunk( PrefetchBatch ) )
+		foreach ( var batch in Host.InPakOrder( models ).Chunk( PrefetchBatch ) )
 		{
 			Host.Prefetch( batch, [] );
 			foreach ( var guid in batch )

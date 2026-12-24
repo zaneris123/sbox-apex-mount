@@ -18,6 +18,9 @@ partial class GameMount
 	/// <summary>Model names (normalized, see <see cref="ModelKey"/>) to GUIDs, filled as names are read.</summary>
 	readonly Dictionary<string, ulong> _modelNames = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<ulong> _namedModels = [];
+	/// <summary>Models indexed since names were last read by <see cref="FindModelGuid"/>, some of them named since. Guarded by <see cref="_indexGate"/>.</summary>
+	readonly List<(string Pak, RPak.Asset Asset)> _unnamedModels = [];
+	readonly object _namingGate = new();
 
 	/// <summary>Built models, materials and textures by GUID, each built once (a failure is cached too, until remount).</summary>
 	// Held weakly: a model, material or texture is freed once nothing (no scene, no other resource) uses it.
@@ -181,6 +184,68 @@ partial class GameMount
 		.OrderBy( a => a.Found ? a.Pak : "", StringComparer.OrdinalIgnoreCase ).ThenBy( a => a.Header.Index ).ThenBy( a => a.Header.Offset )
 		.Select( a => a.Guid ).ToArray();
 
+	/// <summary>These assets in the order the paks hold their data, for reading more of them than their headers.</summary>
+	ulong[] InDataOrder( IEnumerable<ulong> guids ) => guids
+		.Select( g => (Guid: g, Found: TryFindAsset( g, out var pak, out var asset ), Pak: pak, asset.Data) )
+		.Where( a => a.Found )
+		.OrderBy( a => a.Pak, StringComparer.OrdinalIgnoreCase ).ThenBy( a => GetPak( a.Pak ).BlockOf( a.Data ) ).ThenBy( a => a.Data.Index ).ThenBy( a => a.Data.Offset )
+		.Select( a => a.Guid ).ToArray();
+
+	static void ParallelFor( int count, Action<int> body ) => Sandbox.Utility.Parallel.For( 0, count, body );
+
+	/// <summary>
+	/// Reads what these materials and the materials of these models are, but not their textures, for a load that will build
+	/// them a batch at a time. A material leads from asset to asset (its shader set, that one's shaders, its textures), all over
+	/// the paks: reading each kind for the whole load at once, block by block, decompresses a block once or twice rather than
+	/// for every batch. What's read is small.
+	/// </summary>
+	public void PrefetchSources( IEnumerable<ulong> modelGuids, IEnumerable<ulong> materialGuids )
+	{
+		using var measure = LoadStats.Measure( "prefetch sources (wall)" );
+		var models = modelGuids.ToArray();
+		var worldMaterials = materialGuids.ToArray();
+		// The paks these are in, and the common ones, which have most of the shaders and textures
+		var paks = models.Concat( worldMaterials ).Select( g => TryFindAsset( g, out var pak, out _ ) ? pak : null )
+			.Concat( _basePaks.Where( IsIndexedOnPurpose ) ).Where( p => p is not null ).Distinct( StringComparer.OrdinalIgnoreCase ).ToArray();
+		foreach ( var pak in paks )
+			GetPak( pak ).KeepHeaders( ParallelFor );
+
+		var used = new IReadOnlyList<ulong>[models.Length];
+		ParallelFor( models.Length, i =>
+		{
+			if ( !TryFindAsset( models[i], out var pakName, out var asset ) || asset.Type != Mdl )
+				return;
+			try { used[i] = ModelSource.ReadMaterials( GetPak( pakName ), asset ); }
+			catch ( Exception e ) when ( e.IsUnreadable() ) { }
+		} );
+
+		var materials = InDataOrder( worldMaterials.Concat( used.SelectMany( u => u ?? [] ) ).Distinct()
+			.Where( g => g != 0 && !_materials.Contains( g ) && !_preparedMaterials.ContainsKey( g ) && TryFindAsset( g, out _, out var a ) && a.Type == Matl ) );
+		(RPak, RPak.Asset)? Lookup( ulong guid ) => TryFindAsset( guid, out var pakName, out var asset ) ? (GetPak( pakName ), asset) : null;
+		var shaderSets = new HashSet<ulong>();
+		foreach ( var guid in materials )
+		{
+			try
+			{
+				if ( Lookup( guid ) is var (pak, asset) )
+					shaderSets.Add( MaterialAsset.ReadShaderSet( pak, asset ) );
+			}
+			catch ( Exception e ) when ( e.IsUnreadable() ) { }
+		}
+		ShaderSetReflection.ReadAhead( shaderSets, Lookup, ParallelFor );
+		PrepareSources( materials );
+	}
+
+	/// <summary>Reads materials without their textures, those that aren't read already.</summary>
+	void PrepareSources( ulong[] materials ) => ParallelFor( materials.Length, i =>
+	{
+		if ( !_preparedMaterials.ContainsKey( materials[i] ) )
+			Prepare( _preparedMaterials, materials[i], ( pak, asset ) =>
+			{
+				using ( LoadStats.Measure( "material read" ) ) return MaterialSource.Open( this, pak, asset );
+			} );
+	} );
+
 	/// <summary>
 	/// Does the CPU work for these models and materials (and the materials of these models) in parallel: decodes the
 	/// models, reads and packs the materials' textures. <see cref="GetModel(ulong)"/> and <see cref="GetMaterial"/> then
@@ -197,17 +262,14 @@ partial class GameMount
 			} ) );
 
 		var materials = InPakOrder( materialGuids.Concat( models.SelectMany( g => _preparedModels.TryGetValue( g, out var m ) ? m.MaterialGuids : [] ) )
-			.Where( g => g != 0 && !_materials.Contains( g ) && !_preparedMaterials.ContainsKey( g )
-				&& TryFindAsset( g, out _, out var a ) && a.Type == Matl ).Distinct() );
+			.Where( g => g != 0 && !_materials.Contains( g ) && TryFindAsset( g, out _, out var a ) && a.Type == Matl ).Distinct() );
 		using ( LoadStats.Measure( "prefetch materials (wall)" ) )
 		{
-			Sandbox.Utility.Parallel.For( 0, materials.Length, i => Prepare( _preparedMaterials, materials[i], ( pak, asset ) =>
-			{
-				IMaterialSource source;
-				using ( LoadStats.Measure( "material read" ) ) source = MaterialSource.Open( this, pak, asset );
-				MaterialLoader.Prepare( this, source );
-				return source;
-			} ) );
+			PrepareSources( materials );
+			// Each texture once, though several materials use it.
+			var textures = InDataOrder( materials.SelectMany( g => _preparedMaterials.TryGetValue( g, out var m ) ? MaterialLoader.Textures( m ) : [] )
+				.Where( g => g != 0 ).Distinct() );
+			ParallelFor( textures.Length, i => PrefetchTexture( textures[i] ) );
 		}
 	}
 
@@ -239,6 +301,9 @@ partial class GameMount
 		_preparedTextures.Clear();
 		OodleDecoder.ReleaseIdle();
 		OodleBlockReader.ReleaseAll();
+		foreach ( var pak in _paks.Values )
+			if ( pak.IsValueCreated )
+				pak.Value.Pak.ReleaseHeaders();
 		_models.Prune();
 		_materials.Prune();
 		_textures.Prune();
@@ -271,12 +336,17 @@ partial class GameMount
 			if ( _modelNames.TryGetValue( key, out var guid ) )
 				return guid;
 		}
-		// Name every indexed model not named yet (once; later lookups hit the index), in parallel.
-		(string Pak, RPak.Asset Asset)[] unnamed;
-		lock ( _indexGate )
-			unnamed = _guidIndex.Values.Where( e => e.Asset.Type == Mdl && !_namedModels.Contains( e.Asset.Guid ) ).ToArray();
-		using ( LoadStats.Measure( "name models (wall)" ) )
+		// Name every indexed model not named yet (once; later lookups hit the index), in parallel. Others that look for a name
+		// meanwhile wait for it.
+		lock ( _namingGate )
 		{
+			(string Pak, RPak.Asset Asset)[] added, unnamed;
+			lock ( _indexGate )
+			{
+				added = _unnamedModels.ToArray();
+				unnamed = added.Where( e => !_namedModels.Contains( e.Asset.Guid ) ).ToArray();
+			}
+			using var measure = LoadStats.Measure( "name models (wall)" );
 			Sandbox.Utility.Parallel.For( 0, unnamed.Length, i =>
 			{
 				try { GetModelName( GetPak( unnamed[i].Pak ), unnamed[i].Asset ); }
@@ -286,6 +356,8 @@ partial class GameMount
 					lock ( _indexGate ) _namedModels.Add( unnamed[i].Asset.Guid );
 				}
 			} );
+			lock ( _indexGate )
+				_unnamedModels.RemoveRange( 0, Math.Min( added.Length, _unnamedModels.Count ) );
 		}
 		lock ( _indexGate )
 			return _modelNames.TryGetValue( key, out var found ) ? found : 0;

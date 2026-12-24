@@ -338,6 +338,30 @@ public sealed class RPakPatch
 		}
 	}
 
+	/// <summary>Which input a position of the page area is copied from, and where in it (the first input when it's only literal data).</summary>
+	public (int Input, long Position) Source( long position )
+	{
+		var i = First( _runOuts, position, r => _runs[r].Out + _runs[r].Length );
+		if ( i >= _runs.Length || _runs[i].Out > position )
+			return (0, 0);
+		var from = _runs[i].In + (position - _runs[i].Out);
+		var input = InputAt( from );
+		return (input, from - _inputStarts[input]);
+	}
+
+	/// <summary>The input that holds a position of the input stream.</summary>
+	int InputAt( long position )
+	{
+		var i = Array.BinarySearch( _inputStarts, position );
+		if ( i < 0 )
+			i = ~i - 1;
+		while ( i < _inputs.Length - 1 && _inputStarts[i + 1] <= position )
+			i++;
+		if ( i < 0 || i >= _inputs.Length )
+			throw new InvalidDataException( $"Patch input position {position} is out of range." );
+		return i;
+	}
+
 	/// <summary>The first range (sorted by start, not overlapping) that ends after <paramref name="position"/>.</summary>
 	static int First( long[] starts, long position, Func<int, long> endOf )
 	{
@@ -353,13 +377,7 @@ public sealed class RPakPatch
 	{
 		while ( destination.Length > 0 )
 		{
-			var i = Array.BinarySearch( _inputStarts, position );
-			if ( i < 0 )
-				i = ~i - 1;
-			while ( i < _inputs.Length - 1 && _inputStarts[i + 1] <= position )
-				i++;
-			if ( i < 0 || i >= _inputs.Length )
-				throw new InvalidDataException( $"Patch input position {position} is out of range." );
+			var i = InputAt( position );
 			var within = position - _inputStarts[i];
 			var n = (int)Math.Min( destination.Length, _inputs[i].Length - within );
 			_inputs[i].Read( within, destination[..n] );
