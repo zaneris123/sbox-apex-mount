@@ -20,7 +20,7 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 
 	/// <summary>
 	/// Builds an s&amp;box model the way the Source mount builds a studio model (Resource/Model.cs, Model.Geometry.cs,
-	/// Model.Skeleton.cs): one <see cref="Mesh"/> of <see cref="SkinnedVertex"/> per RMDL mesh, model-space vertices and
+	/// Model.Skeleton.cs): one <see cref="Mesh"/> per RMDL mesh, model-space vertices and
 	/// bones, triangle winding reversed, no axis conversion (Respawn models are Source's inches, Z up, as s&amp;box's).
 	/// </summary>
 	/// <param name="getMaterial">The material for a "matl" GUID (null or an error material when it can't be loaded).</param>
@@ -46,22 +46,26 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 		var meshes = source.Meshes.Where( m => m.Lod < lodCount && m.Positions is { Length: > 0 } && m.Indices is { Length: >= 3 } ).ToArray();
 		var viewBounds = ComputeBounds( meshes.Where( m => m.Lod == 0 ) );
 
+		var rigid = meshes.Length > 0 && IsRigid( source );
 		foreach ( var data in meshes )
 		{
-			var vertices = CreateVertices( data, boneCount );
 			var indices = CreateIndices( data, name );
 			if ( data.Lod == 0 )
 				builder.AddTraceMesh( data.Positions.AsSpan(), indices.AsSpan() );
 
 			var mesh = new Mesh( materials.Get( data.MaterialIndex ) );
-			mesh.CreateVertexBuffer<SkinnedVertex>( vertices.Length, vertices.AsSpan() );
+			if ( rigid )
+				mesh.CreateVertexBuffer<RigidVertex>( data.Positions.Length, CreateRigidVertices( data ).AsSpan() );
+			else
+				mesh.CreateVertexBuffer<SkinnedVertex>( data.Positions.Length, CreateVertices( data, boneCount ).AsSpan() );
 			mesh.CreateIndexBuffer( indices.Length, indices.AsSpan() );
 			mesh.Bounds = viewBounds;
 			var bodyPart = Math.Clamp( data.BodyPart, 0, bodyGroupNames.Length - 1 );
 			builder.AddMesh( mesh, data.Lod, bodyGroupNames[bodyPart], Math.Max( 0, data.Model ) );
 		}
 
-		AddBones( builder, source, boneNames, parentLocal: meshes.Length == 0 );
+		if ( !rigid )
+			AddBones( builder, source, boneNames, parentLocal: meshes.Length == 0 );
 		if ( boneNames.Length > 0 )
 			using ( LoadStats.Measure( "model add animations" ) ) AddAnimations( builder, source, name );
 
@@ -71,11 +75,18 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 			builder.AddCollisionMesh( ModelSource.Vec3( collision.Positions ).AsSpan(), collision.Indices.AsSpan(), collision.Surfaces, getSurface );
 
 		AddHitboxes( builder, source, boneNames );
-		AddAttachments( builder, source, boneNames );
+		AddAttachments( builder, source, rigid ? null : boneNames );
 		materials.AddGroups( builder );
 		builder.WithViewBounds( viewBounds );
 		return KeepMaterials( builder.Create(), materials.All );
 	}
+
+	/// <summary>
+	/// Whether nothing in a model can move by itself: at most one bone, which no animation or hitbox uses. It's built without
+	/// that bone, as s&amp;box only leaves culling, levels of detail and draws to the GPU for models that have none.
+	/// </summary>
+	static bool IsRigid( IModelSource source ) => source.Bones is not { Count: > 1 } && source.Animations is not { Count: > 0 }
+		&& (source.HitboxSets is not { Count: > 0 } sets || sets[0].Hitboxes.Length == 0);
 
 	/// <summary>The skeleton. With meshes, s&amp;box takes bones in model space; without any, relative to their parent (as the Source mount's AddSkeleton).</summary>
 	static void AddBones( ModelBuilder builder, IModelSource source, string[] names, bool parentLocal )
@@ -184,17 +195,22 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 	/// bone, turned to the matrix's x and z axes. One with no direction (all zero in the file) is turned as its bone is.
 	/// s&amp;box drops the attachments of a model with no meshes, like the holo sprays, which are only effects.
 	/// </summary>
+	/// <param name="boneNames">Null for a model built without its bone: they're in model space then.</param>
 	static void AddAttachments( ModelBuilder builder, IModelSource source, string[] boneNames )
 	{
 		if ( source.Attachments is not { Count: > 0 } attachments )
 			return;
 		// The first of a repeated name keeps it, as that's the one the game finds.
 		var names = new UniqueNames( StringComparer.OrdinalIgnoreCase, 2 );
+		var bones = boneNames is null ? GetBoneTransforms( source.Bones ) : null;
 		foreach ( var attachment in attachments )
 		{
 			var rotation = Vector3.Cross( attachment.Forward, attachment.Up ).LengthSquared >= 1e-12f
 				? Rotation.LookAt( attachment.Forward, attachment.Up ) : Rotation.Identity;
-			builder.AddAttachment( names.Take( attachment.Name ), attachment.Position, rotation, boneNames[attachment.Bone] );
+			var place = new Transform( attachment.Position, rotation );
+			if ( bones is not null )
+				place = bones[attachment.Bone].ToWorld( place );
+			builder.AddAttachment( names.Take( attachment.Name ), place.Position, place.Rotation, boneNames?[attachment.Bone] );
 		}
 	}
 

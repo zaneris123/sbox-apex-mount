@@ -35,16 +35,27 @@ partial class ModelLoader
 
 	static SkinnedVertex[] CreateVertices( ModelMeshData data, int boneCount )
 	{
+		var rigid = CreateRigidVertices( data );
+		var vertices = new SkinnedVertex[rigid.Length];
+		for ( var i = 0; i < vertices.Length; i++ )
+		{
+			GetBlendWeights( data, i, boneCount, out var blendIndices, out var blendWeights );
+			vertices[i] = new SkinnedVertex( rigid[i].position, rigid[i].normal, rigid[i].tangent, rigid[i].texcoord, blendIndices, blendWeights, rigid[i].color );
+		}
+		return vertices;
+	}
+
+	static RigidVertex[] CreateRigidVertices( ModelMeshData data )
+	{
 		var count = data.Positions.Length;
 		var tangents = data.Tangents is { } t && t.Length >= count ? t : ComputeTangents( data );
-		var vertices = new SkinnedVertex[count];
+		var vertices = new RigidVertex[count];
 		for ( var i = 0; i < count; i++ )
 		{
 			var normal = data.Normals is { } n && n.Length > i ? n[i] : Vector3.Up;
 			var uv = data.Uv0 is { } uv0 && uv0.Length > i ? uv0[i] : Vector2.Zero;
-			GetBlendWeights( data, i, boneCount, out var blendIndices, out var blendWeights );
 			var color = data.Colors is { } c && c.Length >= i * 4 + 4 ? new Color32( c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3] ) : Color32.White;
-			vertices[i] = new SkinnedVertex( data.Positions[i], normal, tangents[i], uv, blendIndices, blendWeights, color );
+			vertices[i] = new RigidVertex( data.Positions[i], normal, tangents[i], uv, color );
 		}
 		return vertices;
 	}
@@ -196,6 +207,25 @@ partial class ModelLoader
 
 		[VertexLayout.BlendWeight]
 		public Color32 blendWeights = blendWeights;
+
+		[VertexLayout.Color]
+		public Color32 color = color;
+	}
+
+	/// <summary><see cref="SkinnedVertex"/> without the bones, for a model that has none.</summary>
+	public struct RigidVertex( Vector3 position, Vector3 normal, Vector4 tangent, Vector2 texcoord, Color32 color )
+	{
+		[VertexLayout.Position]
+		public Vector3 position = position;
+
+		[VertexLayout.Normal]
+		public Vector3 normal = normal;
+
+		[VertexLayout.Tangent]
+		public Vector4 tangent = tangent;
+
+		[VertexLayout.TexCoord]
+		public Vector2 texcoord = texcoord;
 
 		[VertexLayout.Color]
 		public Color32 color = color;
