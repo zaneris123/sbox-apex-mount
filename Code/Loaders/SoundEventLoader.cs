@@ -29,7 +29,8 @@ internal sealed class SoundEventLoader( SoundBank bank, int number, string name,
 			var all = bank.ReadVoices( number );
 			if ( voice >= all.Count )
 				return null;
-			voices = SoundVoice.Select( all, name, voice == AllVoices ? null : voice );
+			// One asked for by itself is there even if it's silent at rest and others aren't.
+			voices = voice == AllVoices ? SoundVoice.Select( all, name ) : SoundVoice.Select( [all[voice]], name, 0 );
 		}
 		catch ( Exception e ) when ( e.IsUnreadable() )
 		{
