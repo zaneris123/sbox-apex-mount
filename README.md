@@ -70,7 +70,9 @@ were tested, and there will be rough edges.
 - **Faded world overlays**: decals and blend layers that fade by vertex alpha (drips, worn ground patches, bolt
   decals) are drawn faded by it, as blended surfaces; the vertex colour's RGB isn't used. Glass, signs and painted
   decals are drawn as they are.
-- Foliage colour and some lighting differ from the game.
+- **Terrain**: the roads and tracks painted over it aren't drawn, and its textures repeat more visibly than in the game.
+- **Water** reflects the sky rather than its surroundings, and has no refraction.
+- Some lighting differs from the game: there's no light through leaves, for one.
 
 ## Installing for development
 

@@ -40,34 +40,26 @@ partial class MapLoader
 
 	/// <summary>
 	/// Realtime environment maps over the map's envmap_volume brushes, which say where they reach and which wins (as
-	/// RespawnMapLoader, whose baked cubemaps came back black once the built scene was serialized and reloaded). Apex's
-	/// volumes give their box as mins/maxs about their origin; Titanfall 2's *trigger_bounds_mins/maxs are in world space.
+	/// RespawnMapLoader, whose baked cubemaps came back black once the built scene was serialized and reloaded). Their box is
+	/// mins/maxs about their origin.
 	/// </summary>
 	static void BuildEnvironmentMaps( IReadOnlyList<IReadOnlyDictionary<string, string>> entities, GameObject world )
 	{
 		GameObject root = null;
 		foreach ( var volume in entities )
 		{
-			if ( volume.GetClass() != "envmap_volume" )
-				continue;
-			var origin = volume.GetVector( "origin" );
-			BBox bounds;
-			if ( volume.ContainsKey( "mins" ) && volume.ContainsKey( "maxs" ) )
-				bounds = new BBox( volume.GetVector( "mins" ), volume.GetVector( "maxs" ) );
-			else if ( volume.ContainsKey( "*trigger_bounds_mins" ) && volume.ContainsKey( "*trigger_bounds_maxs" ) )
-				bounds = new BBox( volume.GetVector( "*trigger_bounds_mins" ) - origin, volume.GetVector( "*trigger_bounds_maxs" ) - origin );
-			else
+			if ( volume.GetClass() != "envmap_volume" || !volume.ContainsKey( "mins" ) || !volume.ContainsKey( "maxs" ) )
 				continue;
 			root ??= new GameObject( false, "envmap volumes" ) { Parent = world };
 			var go = new GameObject( false, volume.GetValueOrDefault( "target" ) is { Length: > 0 } target ? $"envmap {target}" : "envmap" )
 			{
 				Parent = root,
-				WorldPosition = origin,
+				WorldPosition = volume.GetVector( "origin" ),
 			};
 			var probe = go.AddComponent<EnvmapProbe>();
 			probe.Mode = EnvmapProbe.EnvmapProbeMode.Realtime;
 			probe.UpdateStrategy = EnvmapProbe.CubemapDynamicUpdate.OnEnabled;
-			probe.Bounds = bounds;
+			probe.Bounds = new BBox( volume.GetVector( "mins" ), volume.GetVector( "maxs" ) );
 			probe.Priority = int.TryParse( volume.GetValueOrDefault( "priority" ), out var priority ) ? Math.Clamp( priority, 0, 100 ) : 0;
 			go.Enabled = true;
 		}

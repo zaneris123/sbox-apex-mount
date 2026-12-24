@@ -17,6 +17,8 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 		MapName = System.IO.Path.GetFileNameWithoutExtension( pakName ).ToLowerInvariant();
 		RequestedName = requestedName;
 		IsRedirect = redirect;
+		// Loads for projects that use it, but isn't listed: it's no map of its own.
+		Flags = Flags.WithFlag( ResourceFlags.DeveloperOnly, redirect );
 	}
 
 	/// <summary>
