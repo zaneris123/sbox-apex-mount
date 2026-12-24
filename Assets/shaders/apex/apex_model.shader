@@ -272,6 +272,27 @@ public struct ApexModel : ISurface
 		return i;
 	}
 
+	float TextureOpacity( SurfaceInput<Varyings> i, float2 uv, float colorAlpha )
+	{
+		return ( UseColorAlpha > 0.5 ? colorAlpha : 1.0 ) * i.Sample( Opacity, uv ).r * R2AlbedoTint.a;
+	}
+
+	// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera
+	float AlphaFade( SurfaceInput<Varyings> i )
+	{
+		float fade = 1.0;
+		float3 fromCamera = i.Position - i.Camera;
+		float cameraDistance = length( fromCamera );
+		if ( R2AlphaEdgeFade.w > 0.5 )
+		{
+			float edge = max( 1.0 - abs( dot( i.Normal, fromCamera / max( cameraDistance, 1e-4 ) ) ), 0.0 );
+			fade *= max( lerp( R2AlphaEdgeFade.y, R2AlphaEdgeFade.z, pow( edge, R2AlphaEdgeFade.x ) ), 0.0 );
+		}
+		if ( R2AlphaDistanceFade.z > 0.5 )
+			fade *= saturate( cameraDistance * R2AlphaDistanceFade.x + R2AlphaDistanceFade.y );
+		return fade;
+	}
+
 	ApexRead Read( SurfaceInput<Varyings> i )
 	{
 		ApexRead r;
@@ -320,7 +341,7 @@ public struct ApexModel : ISurface
 			if ( R2EmissiveFades > 0.5 )
 				r.Emissive *= 1.0 - blend;
 		}
-		float opacity = ( UseColorAlpha > 0.5 ? color.a : 1.0 ) * i.Sample( Opacity, r.Uv ).r * R2AlbedoTint.a;
+		float opacity = TextureOpacity( i, r.Uv, color.a );
 		// A blended surface fades by its mesh's vertex alpha (the world's overlays) or its blend mask; opaque and cut-out ones
 		// don't
 		if ( Translucent || Additive )
@@ -329,16 +350,7 @@ public struct ApexModel : ISurface
 		if ( R2Water )
 			opacity *= saturate( dot( i.Position - i.ScenePosition, i.Normal ) * R2WaterDepthScale );
 
-		// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera
-		float3 fromCamera = i.Position - i.Camera;
-		float cameraDistance = length( fromCamera );
-		if ( R2AlphaEdgeFade.w > 0.5 )
-		{
-			float edge = max( 1.0 - abs( dot( i.Normal, fromCamera / max( cameraDistance, 1e-4 ) ) ), 0.0 );
-			opacity *= max( lerp( R2AlphaEdgeFade.y, R2AlphaEdgeFade.z, pow( edge, R2AlphaEdgeFade.x ) ), 0.0 );
-		}
-		if ( R2AlphaDistanceFade.z > 0.5 )
-			opacity *= saturate( cameraDistance * R2AlphaDistanceFade.x + R2AlphaDistanceFade.y );
+		opacity *= AlphaFade( i );
 		r.Opacity = opacity;
 		r.EmissiveAlpha = R2EmissiveTint.w > 0.5 ? opacity : 1.0;
 
@@ -373,6 +385,18 @@ public struct ApexModel : ISurface
 
 	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
 	{
+#if S_MODE_DEPTH
+		// Depth and shadow passes only take the alpha: a leaf's other textures would be read for nothing, for every leaf
+		// over every shadow texel
+		if ( !R2Water )
+		{
+			i = Facing( i );
+			float2 uv = MapUv( i, R2UvRotScale, R2UvTranslate, R2WorldUv );
+			o.Opacity = TextureOpacity( i, uv, i.Sample( Color, uv ).a ) * AlphaFade( i );
+			o.AlphaTestReference = R2AlphaReference;
+			return;
+		}
+#endif
 		Output( Read( Facing( i ) ), o );
 	}
 
