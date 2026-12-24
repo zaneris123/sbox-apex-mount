@@ -36,7 +36,7 @@ public sealed partial class OodleDecoder
 
 		if ( offset == 0 )
 		{
-			Copy64( dst, src );
+			Copy64( m, dst, src );
 			dst += 8;
 			src += 8;
 		}
@@ -143,14 +143,14 @@ public sealed partial class OodleDecoder
 			packedLenStream, lztable.LenStreamSize, offsStream, lenStream, false );
 	}
 
-	private int OffsAt( int i ) => i < offsStream.Length ? offsStream[i] : 0;
-
 	/// <summary>
 	/// Kraken_ProcessLzRuns_Type0 (sub literals, <paramref name="sub"/> = true) and Kraken_ProcessLzRuns_Type1 (raw literals).
 	/// The two functions in ooz are identical apart from the literal copies, so they share this body.
 	/// </summary>
 	private bool Kraken_ProcessLzRuns_Type( bool sub, KrakenLzTable lzt, int dst, int dstEnd, int dstStart )
 	{
+		var m = this.m;
+		int[] offsStream = this.offsStream, lenStream = this.lenStream;
 		var cmdStream = lzt.CmdStream;
 		var cmdStreamEnd = cmdStream + lzt.CmdStreamSize;
 		var lenPos = 0;
@@ -162,7 +162,8 @@ public sealed partial class OodleDecoder
 		int copyfrom;
 		uint finalLen;
 		int offset;
-		var recentOffs = new int[7];
+		Span<int> recentOffs = stackalloc int[7];
+		recentOffs.Clear();
 		int lastOffset;
 
 		recentOffs[3] = -8;
@@ -178,7 +179,7 @@ public sealed partial class OodleDecoder
 			var matchlen = (f >> 2) & 0xF;
 
 			// ooz reads *len_stream and *offs_stream unconditionally, even at the end of the stream.
-			var nextLongLength = (uint)LenAt( lenPos );
+			var nextLongLength = (uint)At( lenStream, lenPos );
 			if ( litlen == 3 )
 			{
 				if ( lenPos >= lenEnd )
@@ -186,36 +187,36 @@ public sealed partial class OodleDecoder
 				lenPos++;
 				litlen = nextLongLength;
 			}
-			recentOffs[6] = OffsAt( offsPos );
+			recentOffs[6] = At( offsStream, offsPos );
 
 			// ooz does not check these; they keep a bad stream inside the quantum and the literal stream.
 			if ( litlen > (uint)(dstEnd - dst) || litlen > (uint)(litStreamEnd - litStream) )
 				return false;
 
 			if ( sub )
-				Copy64Add( dst, litStream, dst + lastOffset );
+				Copy64Add( m, dst, litStream, dst + lastOffset );
 			else
-				Copy64( dst, litStream );
+				Copy64( m, dst, litStream );
 			if ( litlen > 8 )
 			{
 				if ( sub )
-					Copy64Add( dst + 8, litStream + 8, dst + lastOffset + 8 );
+					Copy64Add( m, dst + 8, litStream + 8, dst + lastOffset + 8 );
 				else
-					Copy64( dst + 8, litStream + 8 );
+					Copy64( m, dst + 8, litStream + 8 );
 				if ( litlen > 16 )
 				{
 					if ( sub )
-						Copy64Add( dst + 16, litStream + 16, dst + lastOffset + 16 );
+						Copy64Add( m, dst + 16, litStream + 16, dst + lastOffset + 16 );
 					else
-						Copy64( dst + 16, litStream + 16 );
+						Copy64( m, dst + 16, litStream + 16 );
 					if ( litlen > 24 )
 					{
 						do
 						{
 							if ( sub )
-								Copy64Add( dst + 24, litStream + 24, dst + lastOffset + 24 );
+								Copy64Add( m, dst + 24, litStream + 24, dst + lastOffset + 24 );
 							else
-								Copy64( dst + 24, litStream + 24 );
+								Copy64( m, dst + 24, litStream + 24 );
 							litlen -= 8;
 							dst += 8;
 							litStream += 8;
@@ -243,8 +244,8 @@ public sealed partial class OodleDecoder
 			{
 				if ( matchlen + 2 > (uint)(dstEnd - dst) )
 					return false; // not checked by ooz: match runs past the quantum
-				Copy64( dst, copyfrom );
-				Copy64( dst + 8, copyfrom + 8 );
+				Copy64( m, dst, copyfrom );
+				Copy64( m, dst + 8, copyfrom + 8 );
 				dst += (int)matchlen + 2;
 			}
 			else
@@ -254,12 +255,12 @@ public sealed partial class OodleDecoder
 				matchlen = 14 + (uint)lenStream[lenPos++]; // why is the value not 16 here, the above case copies up to 16 bytes.
 				if ( (ulong)matchlen > (ulong)(long)(dstEnd - dst) )
 					return false; // copy length out of bounds
-				Copy64( dst, copyfrom );
-				Copy64( dst + 8, copyfrom + 8 );
-				Copy64( dst + 16, copyfrom + 16 );
+				Copy64( m, dst, copyfrom );
+				Copy64( m, dst + 8, copyfrom + 8 );
+				Copy64( m, dst + 16, copyfrom + 16 );
 				do
 				{
-					Copy64( dst + 24, copyfrom + 24 );
+					Copy64( m, dst + 24, copyfrom + 24 );
 					matchlen -= 8;
 					dst += 8;
 					copyfrom += 8;
@@ -282,7 +283,7 @@ public sealed partial class OodleDecoder
 			{
 				do
 				{
-					Copy64Add( dst, litStream, dst + lastOffset );
+					Copy64Add( m, dst, litStream, dst + lastOffset );
 					dst += 8; litStream += 8; finalLen -= 8;
 				} while ( finalLen >= 8 );
 			}
@@ -309,7 +310,7 @@ public sealed partial class OodleDecoder
 			{
 				do
 				{
-					Copy64( dst, litStream );
+					Copy64( m, dst, litStream );
 					dst += 8; litStream += 8; finalLen -= 8;
 				} while ( finalLen >= 8 );
 			}

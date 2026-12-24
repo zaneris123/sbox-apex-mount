@@ -88,17 +88,24 @@ public sealed partial class OodleDecoder
 
 	// ---------------------------------------------------------------- memory helpers
 
-	private uint U16( int p ) => BinaryPrimitives.ReadUInt16LittleEndian( m.AsSpan( p, 2 ) );
-	private uint U32( int p ) => BinaryPrimitives.ReadUInt32LittleEndian( m.AsSpan( p, 4 ) );
-	private uint U32BE( int p ) => BinaryPrimitives.ReadUInt32BigEndian( m.AsSpan( p, 4 ) );
-	private ulong U64( int p ) => BinaryPrimitives.ReadUInt64LittleEndian( m.AsSpan( p, 8 ) );
-	private void W64( int p, ulong v ) => BinaryPrimitives.WriteUInt64LittleEndian( m.AsSpan( p, 8 ), v );
+	// The loops that run for every few bytes keep the array in a local and use the static ones: read through the field, the
+	// array is loaded and checked again at every access.
+	private uint U16( int p ) => U16( m, p );
+	private uint U32( int p ) => U32( m, p );
+	private uint U32BE( int p ) => U32BE( m, p );
+
+	private static uint U16( byte[] m, int p ) => BinaryPrimitives.ReadUInt16LittleEndian( m.AsSpan( p, 2 ) );
+	private static uint U32( byte[] m, int p ) => BinaryPrimitives.ReadUInt32LittleEndian( m.AsSpan( p, 4 ) );
+	private static uint U32BE( byte[] m, int p ) => BinaryPrimitives.ReadUInt32BigEndian( m.AsSpan( p, 4 ) );
+	private static ulong U64( byte[] m, int p ) => BinaryPrimitives.ReadUInt64LittleEndian( m.AsSpan( p, 8 ) );
+	private static ulong U64BE( byte[] m, int p ) => BinaryPrimitives.ReadUInt64BigEndian( m.AsSpan( p, 8 ) );
+	private static void W64( byte[] m, int p, ulong v ) => BinaryPrimitives.WriteUInt64LittleEndian( m.AsSpan( p, 8 ), v );
 
 	/// <summary>COPY_64: an 8 byte load followed by an 8 byte store, so overlapping copies behave as in ooz.</summary>
-	private void Copy64( int d, int s ) => W64( d, U64( s ) );
+	private static void Copy64( byte[] m, int d, int s ) => W64( m, d, U64( m, s ) );
 
 	/// <summary>COPY_64_ADD: bytewise d = s + t over 8 bytes, both loaded before the store.</summary>
-	private void Copy64Add( int d, int s, int t ) => W64( d, AddBytes( U64( s ), U64( t ) ) );
+	private static void Copy64Add( byte[] m, int d, int s, int t ) => W64( m, d, AddBytes( U64( m, s ), U64( m, t ) ) );
 
 	private static ulong AddBytes( ulong a, ulong b )
 	{
@@ -432,7 +439,7 @@ public sealed partial class OodleDecoder
 		if ( offset >= 8 )
 		{
 			for ( ; i + 8 <= length; i += 8 )
-				Copy64( dst + i, src + i );
+				Copy64( m, dst + i, src + i );
 		}
 		for ( ; i < length; i++ )
 			m[dst + i] = m[src + i];

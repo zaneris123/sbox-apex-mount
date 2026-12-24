@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace ApexMount.Oodle;
 
@@ -176,8 +177,7 @@ public sealed partial class OodleDecoder
 	private readonly byte[] syms = new byte[1280];
 	private readonly byte[] lenLut = new byte[2048 + 16];
 	private readonly byte[] symLut = new byte[2048 + 16];
-	private readonly byte[] revLen = new byte[2048];
-	private readonly byte[] revSym = new byte[2048];
+	private readonly ushort[] codeLut = new ushort[2048];
 
 	private int DecodeBytesType12( int src, int srcSize, int output, int outputSize, int type )
 	{
@@ -207,8 +207,7 @@ public sealed partial class OodleDecoder
 		if ( !HuffMakeLut( CodePrefixOrg, codePrefix, lenLut, symLut, syms ) )
 			return -1;
 
-		ReverseBitsArray2048( lenLut, revLen );
-		ReverseBitsArray2048( symLut, revSym );
+		MakeCodeLut( lenLut, symLut, codeLut );
 
 		if ( type == 1 )
 		{
@@ -216,7 +215,7 @@ public sealed partial class OodleDecoder
 				return -1;
 			var splitMid = (int)U16( src );
 			src += 2;
-			if ( !DecodeBytesCore( output, output + outputSize, src, src + splitMid, srcEnd, revLen, revSym ) )
+			if ( !DecodeBytesCore( output, output + outputSize, src, src + splitMid, srcEnd, codeLut ) )
 				return -1;
 		}
 		else
@@ -237,20 +236,26 @@ public sealed partial class OodleDecoder
 			if ( srcEnd - (srcMid + 2) < splitRight + 2 )
 				return -1;
 
-			if ( !DecodeBytesCore( output, output + halfOutputSize, src, src + splitLeft, srcMid, revLen, revSym ) )
+			if ( !DecodeBytesCore( output, output + halfOutputSize, src, src + splitLeft, srcMid, codeLut ) )
 				return -1;
-			if ( !DecodeBytesCore( output + halfOutputSize, output + outputSize, srcMid + 2, srcMid + 2 + splitRight, srcEnd, revLen, revSym ) )
+			if ( !DecodeBytesCore( output + halfOutputSize, output + outputSize, srcMid + 2, srcMid + 2 + splitRight, srcEnd, codeLut ) )
 				return -1;
 		}
 		return srcSize;
 	}
 
-	/// <summary>The LUT is indexed by MSB-first codes; the decoder reads LSB-first, so index i maps to reverse11(i).</summary>
-	private static void ReverseBitsArray2048( byte[] input, byte[] output )
+	/// <summary>
+	/// Joins the two tables into one, a code's symbol in the low byte and its length above. They are indexed by MSB-first codes;
+	/// the decoder reads LSB-first, so index i maps to reverse11(i).
+	/// </summary>
+	private static void MakeCodeLut( byte[] lengths, byte[] symbols, ushort[] output )
 	{
 		var reversed = Reversed11;
-		for ( var i = 0; i < reversed.Length; i++ )
-			output[i] = input[reversed[i]];
+		for ( var i = 0; i < reversed.Length && i < output.Length; i++ )
+		{
+			var code = reversed[i];
+			output[i] = (ushort)(lengths[code] << 8 | symbols[code]);
+		}
 	}
 
 	private static readonly ushort[] Reversed11 = Enumerable.Range( 0, 2048 ).Select( i => (ushort)(BitReverse32( (uint)i ) >> 21) ).ToArray();
@@ -263,7 +268,12 @@ public sealed partial class OodleDecoder
 		return BinaryPrimitives.ReverseEndianness( v );
 	}
 
-	private bool DecodeBytesCore( int dst, int dstEnd, int src, int srcMidOrg, int srcEndOrg, byte[] bits2len, byte[] bits2sym )
+	/// <summary>
+	/// Decodes three interleaved streams: one from <paramref name="src"/> up, one from <paramref name="srcEndOrg"/> down and one
+	/// from <paramref name="srcMidOrg"/> up, that the first ends at and the second meets.
+	/// </summary>
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
+	private bool DecodeBytesCore( int dst, int dstEnd, int src, int srcMidOrg, int srcEndOrg, ushort[] codes )
 	{
 		var m = this.m;
 		int srcMid = srcMidOrg, srcEnd = srcEndOrg;
@@ -274,44 +284,65 @@ public sealed partial class OodleDecoder
 		if ( src > srcMid )
 			return false;
 
-		if ( srcEndOrg - srcMid >= 4 && dstEnd - dst >= 6 )
+		// ooz reads 32 bits at a time, enough for two codes; 64 bits are enough for five (of 11 bits at most).
+		if ( srcEndOrg - srcMid >= 8 && dstEnd - dst >= 15 && codes.Length == 2048 )
 		{
-			dstEnd -= 5;
-			srcEnd -= 4;
+			ulong a = 0, b = 0, c = 0;
+			int aBits = 0, bBits = 0, cBits = 0;
+			dstEnd -= 14;
+			srcEnd -= 8;
 
 			while ( dst < dstEnd && src <= srcMid && srcMid <= srcEnd )
 			{
-				srcBits |= U32( src ) << srcBitpos;
-				src += (31 - srcBitpos) >> 3;
+				a |= U64( m, src ) << aBits;
+				src += (63 - aBits) >> 3;
+				aBits |= 56;
 
-				srcEndBits |= U32BE( srcEnd ) << srcEndBitpos;
-				srcEnd -= (31 - srcEndBitpos) >> 3;
+				b |= U64BE( m, srcEnd ) << bBits;
+				srcEnd -= (63 - bBits) >> 3;
+				bBits |= 56;
 
-				srcMidBits |= U32( srcMid ) << srcMidBitpos;
-				srcMid += (31 - srcMidBitpos) >> 3;
+				c |= U64( m, srcMid ) << cBits;
+				srcMid += (63 - cBits) >> 3;
+				cBits |= 56;
 
-				srcBitpos |= 0x18;
-				srcEndBitpos |= 0x18;
-				srcMidBitpos |= 0x18;
+				var output = m.AsSpan( dst, 15 );
+				for ( var i = 0; i < 15; i += 3 )
+				{
+					int code = codes[(int)a & 0x7FF];
+					output[i] = (byte)code;
+					code >>= 8;
+					a >>= code;
+					aBits -= code;
 
-				k = (int)(srcBits & 0x7FF); n = bits2len[k]; srcBits >>= n; srcBitpos -= n; m[dst + 0] = bits2sym[k];
-				k = (int)(srcEndBits & 0x7FF); n = bits2len[k]; srcEndBits >>= n; srcEndBitpos -= n; m[dst + 1] = bits2sym[k];
-				k = (int)(srcMidBits & 0x7FF); n = bits2len[k]; srcMidBits >>= n; srcMidBitpos -= n; m[dst + 2] = bits2sym[k];
-				k = (int)(srcBits & 0x7FF); n = bits2len[k]; srcBits >>= n; srcBitpos -= n; m[dst + 3] = bits2sym[k];
-				k = (int)(srcEndBits & 0x7FF); n = bits2len[k]; srcEndBits >>= n; srcEndBitpos -= n; m[dst + 4] = bits2sym[k];
-				k = (int)(srcMidBits & 0x7FF); n = bits2len[k]; srcMidBits >>= n; srcMidBitpos -= n; m[dst + 5] = bits2sym[k];
-				dst += 6;
+					code = codes[(int)b & 0x7FF];
+					output[i + 1] = (byte)code;
+					code >>= 8;
+					b >>= code;
+					bBits -= code;
+
+					code = codes[(int)c & 0x7FF];
+					output[i + 2] = (byte)code;
+					code >>= 8;
+					c >>= code;
+					cBits -= code;
+				}
+				dst += 15;
 			}
-			dstEnd += 5;
+			dstEnd += 14;
 
-			src -= srcBitpos >> 3;
-			srcBitpos &= 7;
+			// Give back the whole bytes that weren't used; the loop below reads them again.
+			src -= aBits >> 3;
+			srcBitpos = aBits & 7;
+			srcBits = (uint)a & 0xFF;
 
-			srcEnd += 4 + (srcEndBitpos >> 3);
-			srcEndBitpos &= 7;
+			srcEnd += 8 + (bBits >> 3);
+			srcEndBitpos = bBits & 7;
+			srcEndBits = (uint)b & 0xFF;
 
-			srcMid -= srcMidBitpos >> 3;
-			srcMidBitpos &= 7;
+			srcMid -= cBits >> 3;
+			srcMidBitpos = cBits & 7;
+			srcMidBits = (uint)c & 0xFF;
 		}
 		for ( ; ; )
 		{
@@ -325,13 +356,13 @@ public sealed partial class OodleDecoder
 			}
 			else
 			{
-				srcBits |= U16( src ) << srcBitpos;
+				srcBits |= U16( m, src ) << srcBitpos;
 			}
-			k = (int)(srcBits & 0x7FF);
-			n = bits2len[k];
+			k = codes[(int)srcBits & 0x7FF];
+			n = k >> 8;
 			srcBitpos -= n;
 			srcBits >>= n;
-			m[dst++] = bits2sym[k];
+			m[dst++] = (byte)k;
 			src += (7 - srcBitpos) >> 3;
 			srcBitpos &= 7;
 
@@ -347,20 +378,22 @@ public sealed partial class OodleDecoder
 				}
 				else
 				{
-					var v = U16( srcEnd - 2 );
+					var v = U16( m, srcEnd - 2 );
 					srcEndBits |= (((v >> 8) | (v << 8)) & 0xffff) << srcEndBitpos;
-					srcMidBits |= U16( srcMid ) << srcMidBitpos;
+					srcMidBits |= U16( m, srcMid ) << srcMidBitpos;
 				}
-				n = bits2len[srcEndBits & 0x7FF];
-				m[dst++] = bits2sym[srcEndBits & 0x7FF];
+				k = codes[(int)srcEndBits & 0x7FF];
+				n = k >> 8;
+				m[dst++] = (byte)k;
 				srcEndBitpos -= n;
 				srcEndBits >>= n;
 				srcEnd -= (7 - srcEndBitpos) >> 3;
 				srcEndBitpos &= 7;
 				if ( dst < dstEnd )
 				{
-					n = bits2len[srcMidBits & 0x7FF];
-					m[dst++] = bits2sym[srcMidBits & 0x7FF];
+					k = codes[(int)srcMidBits & 0x7FF];
+					n = k >> 8;
+					m[dst++] = (byte)k;
 					srcMidBitpos -= n;
 					srcMidBits >>= n;
 					srcMid += (7 - srcMidBitpos) >> 3;

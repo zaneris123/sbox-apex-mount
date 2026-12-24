@@ -92,7 +92,7 @@ public sealed partial class OodleDecoder
 
 		if ( offset == 0 )
 		{
-			Copy64( dst, src );
+			Copy64( m, dst, src );
 			dst += 8;
 			src += 8;
 		}
@@ -269,6 +269,7 @@ public sealed partial class OodleDecoder
 	/// </summary>
 	private int Mermaid_Mode( bool sub, int dst, int dstSize, int dstPtrEnd, int dstStart, int srcEnd, MermaidLzTable lz, ref int savedDist, int startoff )
 	{
+		var m = this.m;
 		var dstEnd = dst + dstSize;
 		var cmdStream = lz.CmdStream;
 		var cmdStreamEnd = lz.CmdStreamEnd;
@@ -292,13 +293,13 @@ public sealed partial class OodleDecoder
 			if ( cmd >= 24 )
 			{
 				// ooz reads *off16_stream unconditionally, even at the end of the stream. m is padded, so that is harmless.
-				long newDist = U16( off16Stream );
+				long newDist = U16( m, off16Stream );
 				var useDistance = (cmd >> 7) == 0; // ((cmd >> 7) - 1) is an all-ones mask when bit 7 is clear
 				var litlen = (int)(cmd & 7);
 				if ( sub )
-					Copy64Add( dst, litStream, (int)(dst + recentOffs) );
+					Copy64Add( m, dst, litStream, (int)(dst + recentOffs) );
 				else
-					Copy64( dst, litStream );
+					Copy64( m, dst, litStream );
 				dst += litlen;
 				litStream += litlen;
 				if ( useDistance )
@@ -309,8 +310,8 @@ public sealed partial class OodleDecoder
 				match = (int)(dst + recentOffs);
 				if ( match < dstStart )
 					return -1; // ooz does not check this; it keeps a bad stream from reading outside the window.
-				Copy64( dst, match );
-				Copy64( dst + 8, match + 8 );
+				Copy64( m, dst, match );
+				Copy64( m, dst + 8, match + 8 );
 				dst += (int)((cmd >> 3) & 0xF);
 			}
 			else if ( cmd > 2 )
@@ -319,16 +320,16 @@ public sealed partial class OodleDecoder
 
 				if ( off32Stream == off32StreamEnd )
 					return -1;
-				match = dstBegin - (int)U32( off32Stream );
+				match = dstBegin - (int)U32( m, off32Stream );
 				off32Stream += 4;
 				recentOffs = match - dst;
 
 				if ( dstEnd - dst < length )
 					return -1;
-				Copy64( dst, match );
-				Copy64( dst + 8, match + 8 );
-				Copy64( dst + 16, match + 16 );
-				Copy64( dst + 24, match + 24 );
+				Copy64( m, dst, match );
+				Copy64( m, dst + 8, match + 8 );
+				Copy64( m, dst + 16, match + 16 );
+				Copy64( m, dst + 24, match + 24 );
 				dst += (int)length;
 			}
 			else if ( cmd == 0 )
@@ -344,13 +345,13 @@ public sealed partial class OodleDecoder
 				{
 					if ( sub )
 					{
-						Copy64Add( dst, litStream, (int)(dst + recentOffs) );
-						Copy64Add( dst + 8, litStream + 8, (int)(dst + recentOffs + 8) );
+						Copy64Add( m, dst, litStream, (int)(dst + recentOffs) );
+						Copy64Add( m, dst + 8, litStream + 8, (int)(dst + recentOffs + 8) );
 					}
 					else
 					{
-						Copy64( dst, litStream );
-						Copy64( dst + 8, litStream + 8 );
+						Copy64( m, dst, litStream );
+						Copy64( m, dst + 8, litStream + 8 );
 					}
 					dst += 16;
 					litStream += 16;
@@ -367,7 +368,7 @@ public sealed partial class OodleDecoder
 
 				if ( off16Stream == off16StreamEnd )
 					return -1;
-				match = dst - (int)U16( off16Stream );
+				match = dst - (int)U16( m, off16Stream );
 				off16Stream += 2;
 				recentOffs = match - dst;
 				// ooz does not check these; they keep a bad stream inside the window and the quantum.
@@ -375,8 +376,8 @@ public sealed partial class OodleDecoder
 					return -1;
 				do
 				{
-					Copy64( dst, match );
-					Copy64( dst + 8, match + 8 );
+					Copy64( m, dst, match );
+					Copy64( m, dst + 8, match + 8 );
 					dst += 16;
 					match += 16;
 					length -= 16;
@@ -390,15 +391,15 @@ public sealed partial class OodleDecoder
 				length += 29;
 				if ( off32Stream == off32StreamEnd )
 					return -1;
-				match = dstBegin - (int)U32( off32Stream );
+				match = dstBegin - (int)U32( m, off32Stream );
 				off32Stream += 4;
 				recentOffs = match - dst;
 				if ( dstPtrEnd - dst < length )
 					return -1; // not checked by ooz
 				do
 				{
-					Copy64( dst, match );
-					Copy64( dst + 8, match + 8 );
+					Copy64( m, dst, match );
+					Copy64( m, dst + 8, match + 8 );
 					dst += 16;
 					match += 16;
 					length -= 16;
@@ -415,9 +416,9 @@ public sealed partial class OodleDecoder
 			do
 			{
 				if ( sub )
-					Copy64Add( dst, litStream, (int)(dst + recentOffs) );
+					Copy64Add( m, dst, litStream, (int)(dst + recentOffs) );
 				else
-					Copy64( dst, litStream );
+					Copy64( m, dst, litStream );
 				dst += 8;
 				litStream += 8;
 				length -= 8;

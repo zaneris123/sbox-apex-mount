@@ -2,6 +2,7 @@
 // Copyright (C) 2016, Powzix. Licensed under the GNU General Public License v3 or later.
 
 using System;
+using System.Runtime.CompilerServices;
 
 namespace ApexMount.Oodle;
 
@@ -97,7 +98,7 @@ public sealed partial class OodleDecoder
 
 		if ( offset == 0 )
 		{
-			Copy64( dst, src );
+			Copy64( m, dst, src );
 			dst += 8;
 			src += 8;
 		}
@@ -329,24 +330,37 @@ public sealed partial class OodleDecoder
 		var dstCur = dst + (offset == 0 ? 8 : 0);
 		var dstEnd = dst + dstSize;
 		var windowBase = dst - offset;
-		if ( chunkType > 5 )
-			return false;
-		return Leviathan_ProcessLz( lzt, chunkType, lzt.CmdStream < 0, dstCur, dst, dstEnd, windowBase );
+		return chunkType switch
+		{
+			0 => Leviathan_ProcessLz( new SubLiterals( lzt ), lzt, dstCur, dst, dstEnd, windowBase ),
+			1 => Leviathan_ProcessLz( new RawLiterals( lzt ), lzt, dstCur, dst, dstEnd, windowBase ),
+			2 => Leviathan_ProcessLz( new LamSubLiterals( lzt ), lzt, dstCur, dst, dstEnd, windowBase ),
+			3 => Leviathan_ProcessLz( new SubAndLiterals( lzt, dst, 4 ), lzt, dstCur, dst, dstEnd, windowBase ),
+			4 => Leviathan_ProcessLz( new O1Literals( lzt, m ), lzt, dstCur, dst, dstEnd, windowBase ),
+			5 => Leviathan_ProcessLz( new SubAndLiterals( lzt, dst, 16 ), lzt, dstCur, dst, dstEnd, windowBase ),
+			_ => false,
+		};
 	}
 
-	// Literal modes, as ooz's LeviathanMode* structs.
-	private const int ModeSub = 0, ModeRaw = 1, ModeLamSub = 2, ModeSubAnd3 = 3, ModeO1 = 4, ModeSubAndF = 5;
-
-	private sealed class LitState
+	/// <summary>
+	/// How a chunk codes its literals: ooz's LeviathanMode* templates. They're structs, so the loop below is compiled once for
+	/// each with its copies inlined, rather than asking for the mode at every command.
+	/// </summary>
+	private interface ILiterals
 	{
-		public int Mode;
-		public int Lit, LamLit;
-		public readonly int[] Lits = new int[16];
-		public readonly byte[] NextLit = new byte[16];
+		/// <summary>Copies the literals of a command. False when they don't fit.</summary>
+		bool Copy( byte[] m, int[] lens, uint cmd, ref int dst, ref int lenPos, int matchZoneEnd, int lastOffset );
+
+		/// <summary>Copies the literals after the last command.</summary>
+		void CopyFinal( byte[] m, int count, int dst, int lastOffset );
 	}
 
-	private bool Leviathan_ProcessLz( LeviathanLzTable lzt, int mode, bool multiCmd, int dst, int dstStart, int dstEnd, int windowBase )
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
+	private bool Leviathan_ProcessLz<T>( T literals, LeviathanLzTable lzt, int dst, int dstStart, int dstEnd, int windowBase ) where T : struct, ILiterals
 	{
+		var m = this.m;
+		int[] offs = offsStream, lens = lenStream;
+		var multiCmd = lzt.CmdStream < 0;
 		var cmdStream = lzt.CmdStream;
 		var cmdStreamEnd = cmdStream + lzt.CmdStreamSize;
 		var lenPos = 0;
@@ -355,51 +369,18 @@ public sealed partial class OodleDecoder
 		var offsEnd = lzt.OffsStreamSize;
 		var matchZoneEnd = (dstEnd - dstStart >= 16) ? dstEnd - 16 : dstStart;
 
-		var recentOffs = new int[16];
-		recentOffs[8] = recentOffs[9] = recentOffs[10] = recentOffs[11] = -8;
-		recentOffs[12] = recentOffs[13] = recentOffs[14] = -8;
-
+		// The last seven offsets, most recent first.
+		Span<int> recent = stackalloc int[8];
+		recent.Fill( -8 );
 		var offset = -8;
 
-		var st = new LitState { Mode = mode };
-		switch ( mode )
-		{
-			case ModeSub:
-			case ModeRaw:
-				st.Lit = lzt.LitStream[0];
-				break;
-			case ModeLamSub:
-				st.Lit = lzt.LitStream[0];
-				st.LamLit = lzt.LitStream[1];
-				break;
-			case ModeSubAnd3:
-				for ( var i = 0; i < 4; i++ )
-					st.Lits[i] = lzt.LitStream[(-dstStart + i) & 3];
-				break;
-			case ModeSubAndF:
-				for ( var i = 0; i < 16; i++ )
-					st.Lits[i] = lzt.LitStream[(-dstStart + i) & 15];
-				break;
-			case ModeO1:
-				for ( var i = 0; i < 16; i++ )
-				{
-					var p = lzt.LitStream[i];
-					st.NextLit[i] = m[p];
-					st.Lits[i] = p + 1;
-				}
-				break;
-		}
-
 		var cmdStreamLeft = 0;
-		var multiCmdStream = new int[8];
-		var cmdSlot = 0;
+		Span<int> multiCmdStream = stackalloc int[8];
 		if ( multiCmd )
 		{
 			for ( var i = 0; i < 8; i++ )
 				multiCmdStream[i] = lzt.MultiCmdPtr[(i - dstStart) & 7];
 			cmdStreamLeft = lzt.CmdStreamSize;
-			cmdSlot = dst & 7;
-			cmdStream = multiCmdStream[cmdSlot];
 		}
 
 		for ( ; ; )
@@ -417,67 +398,47 @@ public sealed partial class OodleDecoder
 				if ( cmdStreamLeft == 0 )
 					break;
 				cmdStreamLeft--;
-				cmd = m[cmdStream];
-				multiCmdStream[cmdSlot] = cmdStream + 1;
+				cmd = m[multiCmdStream[dst & 7]++];
 			}
 
 			var offsIndex = (int)(cmd >> 5);
 			var matchlen = (int)(cmd & 7) + 2;
 
-			recentOffs[15] = offsPos < offsStream.Length ? offsStream[offsPos] : 0;
-
-			if ( !CopyLiterals( st, cmd, ref dst, ref lenPos, matchZoneEnd, offset ) )
+			if ( !literals.Copy( m, lens, cmd, ref dst, ref lenPos, matchZoneEnd, offset ) )
 				return false;
 
-			offset = recentOffs[offsIndex + 8];
+			// Index 7 is a new offset, any other one of the recent ones; either way it becomes the most recent.
+			if ( offsIndex == 7 )
+				offset = At( offs, offsPos++ );
+			else
+				offset = recent[offsIndex & 7];
+			for ( var i = offsIndex; i > 0; i-- )
+				recent[i & 7] = recent[(i - 1) & 7];
+			recent[0] = offset;
 
-			// Permute the recent offsets table
-			Array.Copy( recentOffs, offsIndex, recentOffs, offsIndex + 1, 8 );
-			recentOffs[8] = offset;
-			offsPos += offsIndex == 7 ? 1 : 0;
-
-			if ( (ulong)(long)offset < (ulong)(long)(windowBase - dst) )
+			if ( (uint)offset < (uint)(windowBase - dst) )
 				return false; // offset out of bounds
 			var copyfrom = dst + offset;
 
-			if ( matchlen == 9 )
+			Copy64( m, dst, copyfrom );
+			if ( matchlen != 9 )
 			{
-				if ( lenPos >= lenEnd )
-					return false; // len stream empty
-				matchlen = lenStream[--lenEnd] + 6;
-				Copy64( dst, copyfrom );
-				Copy64( dst + 8, copyfrom + 8 );
-				var nextDst = dst + matchlen;
-				if ( multiCmd )
-				{
-					cmdSlot = nextDst & 7;
-					cmdStream = multiCmdStream[cmdSlot];
-				}
-				if ( matchlen > 16 )
-				{
-					if ( (ulong)(uint)matchlen > (ulong)(long)(dstEnd - 8 - dst) )
-						return false; // no space in buf
-					Copy64( dst + 16, copyfrom + 16 );
-					do
-					{
-						Copy64( dst + 24, copyfrom + 24 );
-						matchlen -= 8;
-						dst += 8;
-						copyfrom += 8;
-					} while ( matchlen > 24 );
-				}
-				dst = nextDst;
-			}
-			else
-			{
-				Copy64( dst, copyfrom );
 				dst += matchlen;
-				if ( multiCmd )
-				{
-					cmdSlot = dst & 7;
-					cmdStream = multiCmdStream[cmdSlot];
-				}
+				continue;
 			}
+
+			if ( lenPos >= lenEnd )
+				return false; // len stream empty
+			matchlen = lens[--lenEnd] + 6;
+			Copy64( m, dst + 8, copyfrom + 8 );
+			if ( matchlen > 16 )
+			{
+				if ( matchlen > dstEnd - 8 - dst )
+					return false; // no space in buf
+				for ( var i = 16; i < matchlen; i += 8 )
+					Copy64( m, dst + i, copyfrom + i );
+			}
+			dst += matchlen;
 		}
 
 		// check for incorrect input
@@ -486,229 +447,198 @@ public sealed partial class OodleDecoder
 
 		// copy final literals
 		if ( dst < dstEnd )
-			CopyFinalLiterals( st, dstEnd - dst, ref dst, offset );
+			literals.CopyFinal( m, dstEnd - dst, dst, offset );
 		else if ( dst != dstEnd )
 			return false;
 		return true;
 	}
 
-	private int LenAt( int i ) => i < lenStream.Length ? lenStream[i] : 0;
+	/// <summary>A stream's value, or 0 past its array: ooz reads the next one before it knows whether there is one.</summary>
+	private static int At( int[] stream, int i ) => (uint)i < (uint)stream.Length ? stream[i] : 0;
 
-	private bool CopyLiterals( LitState st, uint cmd, ref int dst, ref int lenPos, int matchZoneEnd, int lastOffset )
+	/// <summary>Literals as they are.</summary>
+	private struct RawLiterals( LeviathanLzTable lzt ) : ILiterals
 	{
-		switch ( st.Mode )
+		int lit = lzt.LitStream[0];
+
+		[MethodImpl( MethodImplOptions.AggressiveInlining )]
+		public bool Copy( byte[] m, int[] lens, uint cmd, ref int dst, ref int lenPos, int matchZoneEnd, int lastOffset )
 		{
-			case ModeRaw:
-			case ModeSub:
+			var litlen = (int)((cmd >> 3) & 3);
+			Copy64( m, dst, lit );
+			if ( litlen == 3 )
 			{
-				var sub = st.Mode == ModeSub;
-				var litlen = (int)((cmd >> 3) & 3);
-				if ( litlen == 3 )
-					litlen = LenAt( lenPos++ ) & 0xffffff;
-				var lit = st.Lit;
-				CopyLit( sub, dst, lit, lastOffset );
-				if ( litlen > 8 )
-				{
-					CopyLit( sub, dst + 8, lit + 8, lastOffset );
-					if ( litlen > 16 )
-					{
-						CopyLit( sub, dst + 16, lit + 16, lastOffset );
-						if ( litlen > 24 )
-						{
-							if ( litlen > matchZoneEnd - dst )
-								return false; // out of bounds
-							do
-							{
-								CopyLit( sub, dst + 24, lit + 24, lastOffset );
-								litlen -= 8; dst += 8; lit += 8;
-							} while ( litlen > 24 );
-						}
-					}
-				}
-				dst += litlen;
-				st.Lit = lit + litlen;
-				return true;
+				litlen = At( lens, lenPos++ ) & 0xffffff;
+				if ( litlen > 24 && litlen > matchZoneEnd - dst )
+					return false; // out of bounds
+				for ( var i = 8; i < litlen; i += 8 )
+					Copy64( m, dst + i, lit + i );
 			}
-			case ModeLamSub:
+			dst += litlen;
+			lit += litlen;
+			return true;
+		}
+
+		public void CopyFinal( byte[] m, int count, int dst, int lastOffset ) => Buffer.BlockCopy( m, lit, m, dst, count );
+	}
+
+	/// <summary>Literals stored as the difference from the byte the last offset points at.</summary>
+	private struct SubLiterals( LeviathanLzTable lzt ) : ILiterals
+	{
+		int lit = lzt.LitStream[0];
+
+		[MethodImpl( MethodImplOptions.AggressiveInlining )]
+		public bool Copy( byte[] m, int[] lens, uint cmd, ref int dst, ref int lenPos, int matchZoneEnd, int lastOffset )
+		{
+			var litlen = (int)((cmd >> 3) & 3);
+			Copy64Add( m, dst, lit, dst + lastOffset );
+			if ( litlen == 3 )
 			{
-				var litCmd = cmd & 0x18;
-				if ( litCmd == 0 )
-					return true;
+				litlen = At( lens, lenPos++ ) & 0xffffff;
+				if ( litlen > 24 && litlen > matchZoneEnd - dst )
+					return false; // out of bounds
+				for ( var i = 8; i < litlen; i += 8 )
+					Copy64Add( m, dst + i, lit + i, dst + lastOffset + i );
+			}
+			dst += litlen;
+			lit += litlen;
+			return true;
+		}
 
-				var litlen = (int)(litCmd >> 3);
-				if ( litlen == 3 )
-					litlen = LenAt( lenPos++ ) & 0xffffff;
+		public void CopyFinal( byte[] m, int count, int dst, int lastOffset ) => CopySub( m, dst, lit, count, lastOffset );
+	}
 
-				if ( litlen-- == 0 )
+	/// <summary>As <see cref="SubLiterals"/>, with the first literal of each run in a stream of its own.</summary>
+	private struct LamSubLiterals( LeviathanLzTable lzt ) : ILiterals
+	{
+		int lit = lzt.LitStream[0], lamLit = lzt.LitStream[1];
+
+		[MethodImpl( MethodImplOptions.AggressiveInlining )]
+		public bool Copy( byte[] m, int[] lens, uint cmd, ref int dst, ref int lenPos, int matchZoneEnd, int lastOffset )
+		{
+			var litlen = (int)((cmd >> 3) & 3);
+			if ( litlen == 0 )
+				return true;
+			if ( litlen == 3 )
+			{
+				litlen = At( lens, lenPos++ ) & 0xffffff;
+				if ( litlen == 0 )
 					return false; // lamsub mode requires one literal
-
-				m[dst] = (byte)(m[st.LamLit++] + m[dst + lastOffset]);
-				dst++;
-
-				var lit = st.Lit;
-				Copy64Add( dst, lit, dst + lastOffset );
-				if ( litlen > 8 )
-				{
-					Copy64Add( dst + 8, lit + 8, dst + lastOffset + 8 );
-					if ( litlen > 16 )
-					{
-						Copy64Add( dst + 16, lit + 16, dst + lastOffset + 16 );
-						if ( litlen > 24 )
-						{
-							if ( litlen > matchZoneEnd - dst )
-								return false; // out of bounds
-							do
-							{
-								Copy64Add( dst + 24, lit + 24, dst + lastOffset + 24 );
-								litlen -= 8; dst += 8; lit += 8;
-							} while ( litlen > 24 );
-						}
-					}
-				}
-				dst += litlen;
-				st.Lit = lit + litlen;
-				return true;
 			}
-			case ModeSubAnd3:
-			case ModeSubAndF:
+			litlen--;
+
+			m[dst] = (byte)(m[lamLit++] + m[dst + lastOffset]);
+			dst++;
+
+			Copy64Add( m, dst, lit, dst + lastOffset );
+			if ( litlen > 8 )
 			{
-				var mask = st.Mode == ModeSubAnd3 ? 3 : 15;
-				var litCmd = cmd & 0x18;
-				if ( litCmd == 0x18 )
-				{
-					var litlen = LenAt( lenPos++ ) & 0xffffff;
-					if ( litlen > matchZoneEnd - dst )
-						return false;
-					while ( litlen != 0 )
-					{
-						m[dst] = (byte)(m[st.Lits[dst & mask]++] + m[dst + lastOffset]);
-						dst++; litlen--;
-					}
-				}
-				else if ( litCmd != 0 )
-				{
-					m[dst] = (byte)(m[st.Lits[dst & mask]++] + m[dst + lastOffset]);
-					dst++;
-					if ( litCmd == 0x10 )
-					{
-						m[dst] = (byte)(m[st.Lits[dst & mask]++] + m[dst + lastOffset]);
-						dst++;
-					}
-				}
-				return true;
+				if ( litlen > 24 && litlen > matchZoneEnd - dst )
+					return false; // out of bounds
+				for ( var i = 8; i < litlen; i += 8 )
+					Copy64Add( m, dst + i, lit + i, dst + lastOffset + i );
 			}
-			case ModeO1:
+			dst += litlen;
+			lit += litlen;
+			return true;
+		}
+
+		public void CopyFinal( byte[] m, int count, int dst, int lastOffset )
+		{
+			m[dst] = (byte)(m[lamLit] + m[dst + lastOffset]);
+			CopySub( m, dst + 1, lit, count - 1, lastOffset );
+		}
+	}
+
+	private static void CopySub( byte[] m, int dst, int lit, int count, int lastOffset )
+	{
+		for ( ; count >= 8; count -= 8, dst += 8, lit += 8 )
+			Copy64Add( m, dst, lit, dst + lastOffset );
+		for ( ; count > 0; count--, dst++, lit++ )
+			m[dst] = (byte)(m[lit] + m[dst + lastOffset]);
+	}
+
+	/// <summary>Differences as in <see cref="SubLiterals"/>, from 4 or 16 streams taking turns by position.</summary>
+	private struct SubAndLiterals : ILiterals
+	{
+		readonly int[] lits;
+		readonly int mask;
+
+		public SubAndLiterals( LeviathanLzTable lzt, int dstStart, int streams )
+		{
+			mask = streams - 1;
+			lits = new int[streams];
+			for ( var i = 0; i < streams; i++ )
+				lits[i] = lzt.LitStream[(i - dstStart) & mask];
+		}
+
+		[MethodImpl( MethodImplOptions.AggressiveInlining )]
+		public bool Copy( byte[] m, int[] lens, uint cmd, ref int dst, ref int lenPos, int matchZoneEnd, int lastOffset )
+		{
+			var litlen = (int)((cmd >> 3) & 3);
+			if ( litlen == 3 )
 			{
-				var litCmd = cmd & 0x18;
-				if ( litCmd == 0x18 )
-				{
-					var litlen = LenAt( lenPos++ );
-					if ( litlen <= 0 )
-						return false;
-					int context = m[dst - 1];
-					do
-					{
-						var slot = context >> 4;
-						m[dst++] = (byte)(context = st.NextLit[slot]);
-						st.NextLit[slot] = m[st.Lits[slot]++];
-					} while ( --litlen != 0 );
-				}
-				else if ( litCmd != 0 )
-				{
-					int context = m[dst - 1];
-					var slot = context >> 4;
-					m[dst++] = (byte)(context = st.NextLit[slot]);
-					st.NextLit[slot] = m[st.Lits[slot]++];
-					if ( litCmd == 0x10 )
-					{
-						slot = context >> 4;
-						m[dst++] = (byte)(context = st.NextLit[slot]);
-						st.NextLit[slot] = m[st.Lits[slot]++];
-					}
-				}
-				return true;
+				litlen = At( lens, lenPos++ ) & 0xffffff;
+				if ( litlen > matchZoneEnd - dst )
+					return false;
+			}
+			for ( ; litlen > 0; litlen--, dst++ )
+				m[dst] = (byte)(m[lits[dst & mask]++] + m[dst + lastOffset]);
+			return true;
+		}
+
+		public void CopyFinal( byte[] m, int count, int dst, int lastOffset )
+		{
+			for ( ; count > 0; count--, dst++ )
+				m[dst] = (byte)(m[lits[dst & mask]++] + m[dst + lastOffset]);
+		}
+	}
+
+	/// <summary>Literals from 16 streams, chosen by the top half of the byte before.</summary>
+	private struct O1Literals : ILiterals
+	{
+		readonly int[] lits;
+		readonly byte[] next;
+
+		public O1Literals( LeviathanLzTable lzt, byte[] m )
+		{
+			lits = new int[16];
+			next = new byte[16];
+			for ( var i = 0; i < 16; i++ )
+			{
+				var p = lzt.LitStream[i];
+				next[i] = m[p];
+				lits[i] = p + 1;
 			}
 		}
-		return false;
-	}
 
-	private void CopyLit( bool sub, int d, int s, int lastOffset )
-	{
-		if ( sub )
-			Copy64Add( d, s, d + lastOffset );
-		else
-			Copy64( d, s );
-	}
-
-	private void CopyFinalLiterals( LitState st, int finalLen, ref int dst, int lastOffset )
-	{
-		switch ( st.Mode )
+		[MethodImpl( MethodImplOptions.AggressiveInlining )]
+		public bool Copy( byte[] m, int[] lens, uint cmd, ref int dst, ref int lenPos, int matchZoneEnd, int lastOffset )
 		{
-			case ModeRaw:
+			var litlen = (int)((cmd >> 3) & 3);
+			if ( litlen == 3 )
 			{
-				var lit = st.Lit;
-				Memmove( dst, lit, finalLen );
-				dst += finalLen;
-				st.Lit = lit + finalLen;
-				return;
+				litlen = At( lens, lenPos++ );
+				if ( litlen <= 0 )
+					return false;
 			}
-			case ModeSub:
+			if ( litlen > 0 )
 			{
-				var lit = st.Lit;
-				while ( finalLen >= 8 )
-				{
-					Copy64Add( dst, lit, dst + lastOffset );
-					dst += 8; lit += 8; finalLen -= 8;
-				}
-				while ( finalLen > 0 )
-				{
-					m[dst] = (byte)(m[lit++] + m[dst + lastOffset]);
-					dst++; finalLen--;
-				}
-				st.Lit = lit;
-				return;
+				CopyFinal( m, litlen, dst, lastOffset );
+				dst += litlen;
 			}
-			case ModeLamSub:
+			return true;
+		}
+
+		public void CopyFinal( byte[] m, int count, int dst, int lastOffset )
+		{
+			int context = m[dst - 1];
+			for ( ; count > 0; count-- )
 			{
-				m[dst] = (byte)(m[st.LamLit++] + m[dst + lastOffset]);
-				dst++;
-				finalLen -= 1;
-				var lit = st.Lit;
-				while ( finalLen >= 8 )
-				{
-					Copy64Add( dst, lit, dst + lastOffset );
-					dst += 8; lit += 8; finalLen -= 8;
-				}
-				while ( finalLen > 0 )
-				{
-					m[dst] = (byte)(m[lit++] + m[dst + lastOffset]);
-					dst++; finalLen--;
-				}
-				st.Lit = lit;
-				return;
-			}
-			case ModeSubAnd3:
-			case ModeSubAndF:
-			{
-				var mask = st.Mode == ModeSubAnd3 ? 3 : 15;
-				while ( finalLen > 0 )
-				{
-					m[dst] = (byte)(m[st.Lits[dst & mask]++] + m[dst + lastOffset]);
-					dst++; finalLen--;
-				}
-				return;
-			}
-			case ModeO1:
-			{
-				int context = m[dst - 1];
-				while ( finalLen != 0 )
-				{
-					var slot = context >> 4;
-					m[dst++] = (byte)(context = st.NextLit[slot]);
-					st.NextLit[slot] = m[st.Lits[slot]++];
-					finalLen--;
-				}
-				return;
+				var slot = context >> 4;
+				context = next[slot];
+				m[dst++] = (byte)context;
+				next[slot] = m[lits[slot]++];
 			}
 		}
 	}
