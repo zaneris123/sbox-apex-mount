@@ -49,6 +49,26 @@ partial class GameMount
 	}
 
 	/// <summary>
+	/// Reads something from a pak at registration without keeping it open or indexing its assets, unless it's one that is
+	/// anyway: with every pak indexed, one of a map could hide the shared asset.
+	/// </summary>
+	internal T ReadPakOnce<T>( string name, Func<RPak, T> read )
+	{
+		if ( IsIndexedOnPurpose( name ) )
+			return read( GetPak( name ) );
+		using var file = new PakFile( _fileSystem, PakDirectory, PakFileName( name ) );
+		return read( file.Pak );
+	}
+
+	/// <summary>The pak that holds each interface image, by GUID (<see cref="UiImageRegistration"/>).</summary>
+	Dictionary<ulong, string> _uiImages = [];
+
+	internal void SetUiImages( Dictionary<ulong, string> paks ) => _uiImages = paks;
+
+	/// <summary>The pak that holds an interface image, or null when there is no such image.</summary>
+	internal string FindUiImage( ulong guid ) => _uiImages.GetValueOrDefault( guid );
+
+	/// <summary>
 	/// Finds an asset of any type by GUID in the indexed paks: <see cref="TexturePaks"/>, <see cref="IndexPaks"/>
 	/// and every pak opened so far (map paks once a map has opened them).
 	/// </summary>

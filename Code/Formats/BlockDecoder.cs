@@ -69,6 +69,18 @@ public static class BlockDecoder
 		return pixels;
 	}
 
+	public const int Bc1BlockSize = 8;
+
+	/// <summary>The 16 pixels of a BC1 block as RGBA, row by row.</summary>
+	public static void DecodeBc1( ReadOnlySpan<byte> block, Span<byte> pixels )
+	{
+		Span<byte> palette = stackalloc byte[4 * 4];
+		ColorPalette( block, palette );
+		var bits = BinaryPrimitives.ReadUInt32LittleEndian( block[4..] );
+		for ( var i = 0; i < 16; i++ )
+			palette.Slice( (int)(bits >> (i * 2) & 3) * 4, 4 ).CopyTo( pixels[(i * 4)..] );
+	}
+
 	static void ColorPalette( ReadOnlySpan<byte> block, Span<byte> palette )
 	{
 		int a = BinaryPrimitives.ReadUInt16LittleEndian( block ), b = BinaryPrimitives.ReadUInt16LittleEndian( block[2..] );

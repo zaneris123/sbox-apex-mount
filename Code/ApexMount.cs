@@ -14,6 +14,7 @@ namespace ApexMount;
 /// Sounds come from a bank of their own (<see cref="SoundBank"/>, <c>sounds/&lt;group&gt;/&lt;name&gt;.vsnd</c>), as do the sound events that
 /// play them (<see cref="SoundEventRegistration"/>, <c>sounds/events/&lt;name&gt;.sound</c>), and particle effects are prefabs
 /// (<see cref="EffectRegistration"/>, <c>particles/&lt;group&gt;/&lt;name&gt;.prefab</c>).
+/// The pictures of its menus and HUD are textures (<see cref="UiImageRegistration"/>, <c>ui/&lt;name&gt;.vtex</c>).
 /// </summary>
 public sealed partial class GameMount : BaseGameMount
 {
@@ -110,6 +111,7 @@ public sealed partial class GameMount : BaseGameMount
 		_texturePaths = [];
 		_surfaceProperties = [];
 		_surfaces = [];
+		_uiImages = [];
 	}
 
 	protected override Task Mount( MountContext context )
@@ -139,9 +141,10 @@ public sealed partial class GameMount : BaseGameMount
 		TryRegister( context, "Sounds", SoundRegistration.Register );
 		TryRegister( context, "Sound events", SoundEventRegistration.Register );
 		TryRegister( context, "Effects", EffectRegistration.Register );
+		TryRegister( context, "Interface images", UiImageRegistration.Register );
 
 		IsMounted = true;
-		Log.Info( $"Apex: mounted in {mountTimer.ElapsedMilliseconds} ms; registered {ModelRegistration.LastReport}; {MaterialRegistration.LastReport}; {SoundRegistration.LastReport}; {SoundEventRegistration.LastReport}; {EffectRegistration.LastReport}." );
+		Log.Info( $"Apex: mounted in {mountTimer.ElapsedMilliseconds} ms; registered {ModelRegistration.LastReport}; {MaterialRegistration.LastReport}; {SoundRegistration.LastReport}; {SoundEventRegistration.LastReport}; {EffectRegistration.LastReport}; {UiImageRegistration.LastReport}." );
 		return Task.CompletedTask;
 	}
 
