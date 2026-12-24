@@ -10,6 +10,7 @@ namespace ApexMount;
 /// <see cref="TexturePaks"/> (<see cref="MaterialRegistration"/>, <c>materials/&lt;name&gt;.vmat</c>, <c>textures/.../&lt;name&gt;.vtex</c>).
 /// A model's materials and textures are found by GUID in any indexed pak (<see cref="TryFindAsset"/>), as they're often
 /// in another pak than the model, and built under their listed path when they have one (else <see cref="MaterialPath"/>).
+/// Sounds come from a bank of their own (<see cref="SoundBank"/>, <c>sounds/&lt;group&gt;/&lt;name&gt;.vsnd</c>).
 /// </summary>
 public sealed partial class GameMount : BaseGameMount
 {
@@ -44,6 +45,11 @@ public sealed partial class GameMount : BaseGameMount
 	public IReadOnlyList<string> BasePaks => _basePaks;
 	readonly List<string> _basePaks = [];
 
+	SoundBank _sounds;
+
+	/// <summary>Opens the game's sounds, to stay open until shutdown. Null when it has none.</summary>
+	internal SoundBank OpenSounds() => _sounds = SoundBank.Open( this );
+
 	/// <summary>
 	/// Whether paks are read patched, as the game has them: from the patch patch_master.rpak names for them (else their
 	/// highest numbered one). Off reads the base paks as shipped before the patches. Takes effect at the next mount.
@@ -77,6 +83,8 @@ public sealed partial class GameMount : BaseGameMount
 				starPak.Value?.Dispose();
 		}
 		_starPaks.Clear();
+		_sounds?.Dispose();
+		_sounds = null;
 		_basePaks.Clear();
 		_patchFiles.Clear();
 		lock ( _indexGate )
@@ -122,9 +130,10 @@ public sealed partial class GameMount : BaseGameMount
 		TryRegister( context, "Materials and textures", MaterialRegistration.Register );
 		GradingLoader.Register( this, context );
 		TryRegister( context, "Maps", MapRegistration.Register );
+		TryRegister( context, "Sounds", SoundRegistration.Register );
 
 		IsMounted = true;
-		Log.Info( $"Apex: mounted in {mountTimer.ElapsedMilliseconds} ms; registered {ModelRegistration.LastReport}; {MaterialRegistration.LastReport}." );
+		Log.Info( $"Apex: mounted in {mountTimer.ElapsedMilliseconds} ms; registered {ModelRegistration.LastReport}; {MaterialRegistration.LastReport}; {SoundRegistration.LastReport}." );
 		return Task.CompletedTask;
 	}
 

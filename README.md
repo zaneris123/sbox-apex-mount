@@ -1,14 +1,15 @@
 # Apex Legends mount for s&box
 
 An s&box mount that reads Apex Legends' asset files from your own Steam install and makes them usable in s&box: models,
-materials, textures and maps show up in the asset browser under `mount://apex/`, the same way the built-in mounts work.
+materials, textures, sounds and maps show up in the asset browser under `mount://apex/`, the same way the built-in
+mounts work.
 
 It ships **no game assets**. Everything is read at runtime from your copy of Apex Legends, and nothing is converted to
 files on disk. It contains no game code. This is a fan project, not affiliated with or endorsed by Electronic Arts or
 Respawn Entertainment; Apex Legends and its assets belong to them.
 
 **Don't redistribute Apex's assets.** The mount is for personal and experimental use with your own copy of the game.
-Don't extract, re-upload or ship Apex models, textures, maps or other content, including in published s&box games.
+Don't extract, re-upload or ship Apex models, textures, sounds, maps or other content, including in published s&box games.
 
 ## How this was made
 
@@ -48,12 +49,23 @@ were tested, and there will be rough edges.
   scene's navmesh GenerateLinks setting on to have them.
 - **Color grading**: the game's grading tables as materials (`mount://apex/materials/correction/<name>.vmat`) for a
   Tonemapping component's curve material. Map scenes use their own, with the map's auto exposure settings.
+- **Sounds** (`mount://apex/sounds/<group>/<name>.vsnd`): some 48,000 effects, ambiences and pieces of music, grouped by the
+  first part of their name and decoded when they're loaded. The 268,000 voice lines aren't listed, as they would slow down
+  mounting and bury the rest, but every sound there is loads by its name alone: `mount://apex/sounds/<name>.vsnd`, or
+  `mount://apex/sounds/<language>/<name>.vsnd` for a voice in another installed language. Sounds with 4, 6 or 8 channels
+  are mixed down to stereo.
 - **Patches**: paks are read as the game has them, with their newest patch applied.
 
 ## What it doesn't do (yet)
 
-- **Audio isn't available.** Apex's sounds are compressed with RAD Audio (Miles 10), and there's no open decoder for
-  it: the only ones are RAD/Epic's own licensed code and the game's. The mount doesn't read or register any sounds.
+- **Sound is close, not exact.** Apex's sounds are compressed with RAD Audio, for which there was no open decoder. The one here
+  (`Code/RadAudio/`) is our own. It was written from analysing the game's data files, with other recordings of the same
+  sounds as a reference, and has no code from Epic, RAD Game Tools or the game. It accounts for every bit of practically
+  all frames, but two things are approximate: how the energy of the upper frequencies is spread within a band (measured), and the
+  noise that stands in for what the encoder left out (our own). Five sounds can't be decoded: three at 32 kHz, one with a
+  setting that isn't known, and one without a header.
+- **Sound events aren't read**: which sounds the game picks and mixes for an event, how loud, and which ones loop. Sounds
+  whose name says that they loop (`_lp`, `loop`) do so as a whole.
 - **Unlit effects** (glows, light shafts, particles, holograms) aren't drawn.
 - **Faded world overlays**: decals and blend layers that fade by vertex alpha (drips, worn ground patches, bolt
   decals) are drawn faded by it, as blended surfaces; the vertex colour's RGB isn't used. Glass, signs and painted
