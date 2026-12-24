@@ -50,6 +50,8 @@ internal sealed class ProbeTextureData
 internal sealed class ProbeAtlas( string resourcePrefix )
 {
 	const int MaxDepth = 2048;
+	/// <summary>The most probes a volume can have in z: an atlas has six slices for each.</summary>
+	public const int MaxVolumeDepth = MaxDepth / 6;
 	readonly record struct Entry( LightProbeVolume Volume, int Depth, byte[] Data );
 
 	sealed class Page
