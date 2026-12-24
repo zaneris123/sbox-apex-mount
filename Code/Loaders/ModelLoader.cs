@@ -15,6 +15,9 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 		return Host.GetModel( guid ) ?? throw new InvalidDataException( $"Model {guid:X16} in {pakName} could not be loaded." );
 	}
 
+	/// <summary>How many levels of detail an s&amp;box model has room for.</summary>
+	const int MaxLods = 8;
+
 	/// <summary>
 	/// Builds an s&amp;box model the way the Source mount builds a studio model (Resource/Model.cs, Model.Geometry.cs,
 	/// Model.Skeleton.cs): one <see cref="Mesh"/> of <see cref="SkinnedVertex"/> per RMDL mesh, model-space vertices and
@@ -32,8 +35,10 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 		var bodyGroupNames = AddBodyGroups( builder, source );
 
 		var lodCount = source.LodSwitchPoints is { Count: > 0 } switches ? switches.Count : 1;
-		for ( var lod = 0; lod < lodCount && lodCount > 1; lod++ )
-			builder.WithLodDistance( lod, source.LodSwitchPoints[lod] );
+		// Every slot is set: the renderer tests unused ones too, and their default distances (150 to 350) are often nearer than
+		// the model's own, so it would jump to the coarsest level. 0 leaves a slot out, as Facepunch's Unreal mount does.
+		for ( var lod = 0; lod < MaxLods && lodCount > 1; lod++ )
+			builder.WithLodDistance( lod, lod < lodCount ? source.LodSwitchPoints[lod] : 0 );
 
 		var materials = new MaterialSlots( source, name, getMaterial );
 
