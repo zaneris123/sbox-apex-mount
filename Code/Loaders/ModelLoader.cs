@@ -61,7 +61,7 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 			builder.AddMesh( mesh, data.Lod, bodyGroupNames[bodyPart], Math.Max( 0, data.Model ) );
 		}
 
-		AddBones( builder, source, boneNames );
+		AddBones( builder, source, boneNames, parentLocal: meshes.Length == 0 );
 		if ( boneNames.Length > 0 )
 			using ( LoadStats.Measure( "model add animations" ) ) AddAnimations( builder, source, name );
 
@@ -77,8 +77,8 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 		return KeepMaterials( builder.Create(), materials.All );
 	}
 
-	/// <summary>The skeleton. With meshes, s&amp;box takes bones in model space (the Source mount's parentLocal: false).</summary>
-	static void AddBones( ModelBuilder builder, IModelSource source, string[] names )
+	/// <summary>The skeleton. With meshes, s&amp;box takes bones in model space; without any, relative to their parent (as the Source mount's AddSkeleton).</summary>
+	static void AddBones( ModelBuilder builder, IModelSource source, string[] names, bool parentLocal )
 	{
 		// A model with no skeleton still gets a root bone: its vertices are bound to bone 0.
 		if ( names.Length == 0 )
@@ -91,7 +91,8 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 		for ( var i = 0; i < bones.Length; i++ )
 		{
 			var parent = source.Bones[i].Parent;
-			bones[i] = new ModelBuilder.Bone( names[i], parent < 0 ? null : names[parent], transforms[i].Position, transforms[i].Rotation );
+			var transform = parentLocal ? new Transform( source.Bones[i].Position, source.Bones[i].Rotation ) : transforms[i];
+			bones[i] = new ModelBuilder.Bone( names[i], parent < 0 ? null : names[parent], transform.Position, transform.Rotation );
 		}
 		builder.AddBones( bones );
 	}
