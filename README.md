@@ -49,6 +49,8 @@ were tested, and there will be rough edges.
   The map's own sounds play while the game runs: humming lights, creaking metal and wind along an edge where they are
   (`MapSound`), and the background of each area (`MapSoundArea`). Only those near the listener are loaded. Both are
   ordinary components, with a volume, to change or remove.
+  So do its effects: dust, steam, fire, butterflies (`MapEffect`), each while the camera is within the effect's own draw
+  distance. Those that Apex's scripts start are placed too, but not enabled.
   Doors, ziplines, damage and so on are game code, left to whoever uses the map. Map scenes keep s&box's generated navmesh but without its
   automatic jump and drop links: a battle royale map makes tens of thousands, which stall the editor. Turn the
   scene's navmesh GenerateLinks setting on to have them.

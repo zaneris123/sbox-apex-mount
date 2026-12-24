@@ -124,6 +124,7 @@ partial class MapLoader
 		var points = BuildPointEntities( entities, world );
 		BuildTriggers( entities, world );
 		BuildSounds( entities, world );
+		BuildEffects( entities, world );
 		points.Enabled = true;
 		modelled.Enabled = true;
 		BuildSpawnPoints( entities, world );

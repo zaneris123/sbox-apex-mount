@@ -240,8 +240,8 @@ public readonly record struct EffectChild( ulong Guid, float Delay );
 /// <para>
 /// The definition (0x1E8 bytes, at the asset's data) has the name's pointer at 0x00, the children's (0x28 bytes each, the delay
 /// first) at 0x10, the most particles at 0x28 and those it starts with at 0x2C, the bounds at 0x30, and what particles have when
-/// no initializer says otherwise: radius 0x54, color 0x58, brightness 0x5C, rotation 0x60, sequence 0x78. The material's name
-/// is at 0x108. From 0x188 come six lists of operators, each a pointer to pointers and a count: initializers, operators,
+/// no initializer says otherwise: radius 0x54, color 0x58, brightness 0x5C, rotation 0x60, sequence 0x78. How far away it's
+/// drawn is at 0xA0, and the material's name at 0x108. From 0x188 come six lists of operators, each a pointer to pointers and a count: initializers, operators,
 /// renderers, emitters, forces and constraints.
 /// </para>
 /// <para>
@@ -252,6 +252,8 @@ public readonly record struct EffectChild( ulong Guid, float Delay );
 public sealed class EffectAsset
 {
 	public const int SupportedVersion = 38;
+	/// <summary>Source's default <see cref="DrawDistance"/>, further than any map is wide.</summary>
+	public const float NoDrawDistance = 100000;
 	const int HeaderSize = 0x18;
 	const int DefinitionSize = 0x1E8;
 	const int ChildSize = 0x28;
@@ -271,6 +273,9 @@ public sealed class EffectAsset
 	public float Brightness { get; }
 	public float Rotation { get; }
 	public int Sequence { get; }
+
+	/// <summary>How far from the camera it's still drawn; <see cref="NoDrawDistance"/> when nobody set it.</summary>
+	public float DrawDistance { get; }
 
 	public IReadOnlyList<EffectOperator> Initializers { get; }
 	public IReadOnlyList<EffectOperator> Operators { get; }
@@ -320,6 +325,7 @@ public sealed class EffectAsset
 		Brightness = Float( 0x5C );
 		Rotation = Float( 0x60 );
 		Sequence = Int( 0x78 );
+		DrawDistance = Float( 0xA0 );
 
 		Initializers = ReadOperators( pak, d, 0x188 );
 		Operators = ReadOperators( pak, d, 0x198 );
