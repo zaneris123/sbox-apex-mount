@@ -4,7 +4,7 @@ using ApexMount.Formats;
 namespace ApexMount;
 
 /// <summary>
-/// Apex's sounds: their names, and reading the data of one. Only the bank's header is kept. The names of the voices, by far the
+/// Apex's sounds and sound events: their names, and reading the data of one. Only the bank's header is kept. The names of the voices, by far the
 /// most sounds, are read when one is first looked up.
 /// </summary>
 internal sealed class SoundBank : IDisposable
@@ -23,7 +23,7 @@ internal sealed class SoundBank : IDisposable
 	/// <summary>The installed languages by name ("english"), as their files are called.</summary>
 	readonly Dictionary<string, int> _languages = new( StringComparer.OrdinalIgnoreCase );
 
-	readonly Lazy<Names> _names;
+	readonly Lazy<Names> _names, _eventNames;
 
 	/// <summary>The language of voices unless another is asked for: the first one installed.</summary>
 	public int DefaultLanguage { get; }
@@ -34,7 +34,8 @@ internal sealed class SoundBank : IDisposable
 	SoundBank( GameMount mount, Stream stream )
 	{
 		_bankStream = stream;
-		_names = new Lazy<Names>( () => new Names( _bank ) );
+		_names = new Lazy<Names>( () => new Names( _bank.Count, _bank.ReadNames ) );
+		_eventNames = new Lazy<Names>( () => new Names( _bank.EventCount, _bank.ReadEventNames ) );
 		try
 		{
 			_bank = new MilesBank( ReadBank, stream.Length );
@@ -101,6 +102,34 @@ internal sealed class SoundBank : IDisposable
 	/// <summary>Finds a sound by name, whatever its case. -1 when there is none.</summary>
 	public int Find( string name ) => _names.Value.Find( name );
 
+	/// <summary>The names of all sound events, by number.</summary>
+	public string[] ReadEventNames() => _bank.ReadEventNames( 0, _bank.EventCount );
+
+	/// <summary>Finds a sound event by name, whatever its case. -1 when there is none.</summary>
+	public int FindEvent( string name ) => _eventNames.Value.Find( name );
+
+	/// <summary>The voices of a sound event and of those it starts.</summary>
+	public IReadOnlyList<MilesVoice> ReadVoices( int number )
+	{
+		// They're nested three deep at most.
+		const int maxDepth = 8;
+		var voices = new List<MilesVoice>();
+		Add( number, 0 );
+		return voices;
+
+		void Add( int number, int depth )
+		{
+			var read = _bank.ReadEvent( number );
+			voices.AddRange( read.Voices );
+			foreach ( var name in read.Events )
+				if ( depth < maxDepth && FindEvent( name ) is var other and >= 0 )
+					Add( other, depth + 1 );
+		}
+	}
+
+	/// <summary>The name of a sound, in lower case.</summary>
+	public string ReadName( int sound ) => _bank.ReadNames( sound, 1 )[0].ToLowerInvariant();
+
 	/// <summary>Reads a sound's data, for <see cref="RadAudio.RadAudioDecoder"/>.</summary>
 	public byte[] ReadSound( int sound, int language )
 	{
@@ -118,29 +147,30 @@ internal sealed class SoundBank : IDisposable
 			file?.Dispose();
 	}
 
-	/// <summary>Finds sounds by name through a hash of each, as the names themselves would take some 30 MB.</summary>
+	/// <summary>Finds sounds or events by name through a hash of each, as the names themselves would take some 30 MB.</summary>
 	sealed class Names
 	{
-		readonly MilesBank _bank;
+		readonly Func<int, int, string[]> _read;
 		readonly ulong[] _hashes;
-		readonly int[] _sounds;
+		readonly int[] _numbers;
 
-		public Names( MilesBank bank )
+		/// <param name="read">Reads the names from a number on, so many.</param>
+		public Names( int count, Func<int, int, string[]> read )
 		{
-			_bank = bank;
-			_hashes = new ulong[bank.Count];
-			_sounds = new int[bank.Count];
+			_read = read;
+			_hashes = new ulong[count];
+			_numbers = new int[count];
 			const int step = 1 << 16;
-			for ( var first = 0; first < bank.Count; first += step )
+			for ( var first = 0; first < count; first += step )
 			{
-				var names = bank.ReadNames( first, Math.Min( step, bank.Count - first ) );
+				var names = read( first, Math.Min( step, count - first ) );
 				for ( var i = 0; i < names.Length; i++ )
 				{
 					_hashes[first + i] = Hash( names[i] );
-					_sounds[first + i] = first + i;
+					_numbers[first + i] = first + i;
 				}
 			}
-			Array.Sort( _hashes, _sounds );
+			Array.Sort( _hashes, _numbers );
 		}
 
 		public int Find( string name )
@@ -152,8 +182,8 @@ internal sealed class SoundBank : IDisposable
 			while ( index > 0 && _hashes[index - 1] == hash )
 				index--;
 			for ( ; index < _hashes.Length && _hashes[index] == hash; index++ )
-				if ( string.Equals( _bank.ReadNames( _sounds[index], 1 )[0], name, StringComparison.OrdinalIgnoreCase ) )
-					return _sounds[index];
+				if ( string.Equals( _read( _numbers[index], 1 )[0], name, StringComparison.OrdinalIgnoreCase ) )
+					return _numbers[index];
 			return -1;
 		}
 

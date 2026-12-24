@@ -54,6 +54,11 @@ were tested, and there will be rough edges.
   mounting and bury the rest, but every sound there is loads by its name alone: `mount://apex/sounds/<name>.vsnd`, or
   `mount://apex/sounds/<language>/<name>.vsnd` for a voice in another installed language. Sounds with 4, 6 or 8 channels
   are mixed down to stereo.
+- **Sound events** (`mount://apex/sounds/events/<name>.sound`): the 48,000 things the game plays by name, such as
+  `weapon_vinson_loop_3p`, with its choice of sounds, loudness, random pitch, delays, distance falloff and loops. An event of
+  several sounds at once is mixed, up to four times with other choices. To have its parts apart, add their number:
+  `mount://apex/sounds/events/<name>/0.sound`. An event is there at once, and its sounds are added to it when they're
+  decoded, so load it before it's needed. Events that are silent in the game have a volume of 0.
 - **Surfaces** (`mount://apex/surfaces/<name>.surface`): what things are made of, from Apex's own collision data. A trace
   against a map or prop says so in its `Surface`: its name is Apex's ("snow", "metalgrate"), its tags are the names of the
   surfaces it's a kind of ("asphalt" is "rock" and "concrete"), and its base is the s&box surface most like it, for sounds and
@@ -75,8 +80,10 @@ were tested, and there will be rough edges.
   all frames, but two things are approximate: how the energy of the upper frequencies is spread within a band (measured), and the
   noise that stands in for what the encoder left out (our own). Five sounds can't be decoded: three at 32 kHz, one with a
   setting that isn't known, and one without a header.
-- **Sound events aren't read**: which sounds the game picks and mixes for an event, how loud, and which ones loop. Sounds
-  whose name says that they loop (`_lp`, `loop`) do so as a whole.
+- **Sound events are as they sound at rest.** What the game changes while it runs (how full the magazine is, how fast someone
+  moves) is taken for a full magazine, standing still and so on. Filters over the distance, the steps that stop or limit
+  other sounds, and one kind of setting that isn't understood are left out. A plain sound (`.vsnd`) loops if its name says so
+  (`_lp`, `loop`).
 - **Unlit effects** (glows, light shafts, holograms) aren't drawn on models and maps.
 - **Particle effects are close, not exact.** About half of the 30,700 particle systems that draw something are converted with
   everything they do, a quarter with something left out or simplified, and a fifth aren't drawn: those whose particles are

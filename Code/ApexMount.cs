@@ -11,8 +11,9 @@ namespace ApexMount;
 /// A model's materials and textures are found by GUID in any indexed pak (<see cref="TryFindAsset"/>), as they're often
 /// in another pak than the model, and built under their listed path when they have one (else <see cref="MaterialPath"/>).
 /// What things are made of is listed too (<see cref="SurfaceRegistration"/>, <c>surfaces/&lt;name&gt;.surface</c>).
-/// Sounds come from a bank of their own (<see cref="SoundBank"/>, <c>sounds/&lt;group&gt;/&lt;name&gt;.vsnd</c>), and particle effects are
-/// prefabs (<see cref="EffectRegistration"/>, <c>particles/&lt;group&gt;/&lt;name&gt;.prefab</c>).
+/// Sounds come from a bank of their own (<see cref="SoundBank"/>, <c>sounds/&lt;group&gt;/&lt;name&gt;.vsnd</c>), as do the sound events that
+/// play them (<see cref="SoundEventRegistration"/>, <c>sounds/events/&lt;name&gt;.sound</c>), and particle effects are prefabs
+/// (<see cref="EffectRegistration"/>, <c>particles/&lt;group&gt;/&lt;name&gt;.prefab</c>).
 /// </summary>
 public sealed partial class GameMount : BaseGameMount
 {
@@ -136,10 +137,11 @@ public sealed partial class GameMount : BaseGameMount
 		TryRegister( context, "Surfaces", SurfaceRegistration.Register );
 		TryRegister( context, "Maps", MapRegistration.Register );
 		TryRegister( context, "Sounds", SoundRegistration.Register );
+		TryRegister( context, "Sound events", SoundEventRegistration.Register );
 		TryRegister( context, "Effects", EffectRegistration.Register );
 
 		IsMounted = true;
-		Log.Info( $"Apex: mounted in {mountTimer.ElapsedMilliseconds} ms; registered {ModelRegistration.LastReport}; {MaterialRegistration.LastReport}; {SoundRegistration.LastReport}; {EffectRegistration.LastReport}." );
+		Log.Info( $"Apex: mounted in {mountTimer.ElapsedMilliseconds} ms; registered {ModelRegistration.LastReport}; {MaterialRegistration.LastReport}; {SoundRegistration.LastReport}; {SoundEventRegistration.LastReport}; {EffectRegistration.LastReport}." );
 		return Task.CompletedTask;
 	}
 

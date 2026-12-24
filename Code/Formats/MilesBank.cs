@@ -15,20 +15,26 @@ namespace ApexMount.Formats;
 /// 0x0C "KNAB"  u32 project  u32 hash
 /// 0x1A u8 generations (the .mstr files and their patches: 2)  u8 languages (10)
 /// 0x1C u32 events            0x38 u32 sounds without a language   0x3C u32 sounds in each language
-/// 0x48 u64 string table      0x68 u64 event table                 0x90 u64 stream table
+/// 0x24 u32 size of curves    0x2C u32 where the events' data is   0x30 u32 its size
+/// 0x48 u64 string table      0x68 u64 event table                 0x78 u64 curves    0x90 u64 stream table
 /// </code>
 /// The stream table has a header size and hash for each .mstr file, the same as in the file itself: for each generation, the one
 /// without a language and then one per language. The sounds' records (<see cref="MilesSound"/>) end 4 bytes before
 /// <c>size</c>: first those without a language, then those of each language, all languages in the same order.
 /// <para>
-/// The events, which the game plays and which choose among sounds, are packed in a way that isn't understood. Whether a sound
-/// loops is in there too, not in its record.
+/// The event table has the name (in the string table) and the data (from the start of the events' data) of each event, u32 each. The
+/// data is a u16 size, a u16 packed size and what's packed: see <see cref="MilesEvent"/>. Whether a sound loops is in there, not in
+/// its record.
 /// </para>
 /// </summary>
 public sealed class MilesBank
 {
+	const int EventEntrySize = 8;
+
 	readonly ReadBytes _read;
-	readonly long _length, _strings, _records;
+	readonly long _length, _strings, _records, _events, _eventData, _curveData;
+	readonly int _curveSize;
+	readonly Lazy<MilesCurves> _curves;
 
 	/// <summary>How many sounds there are without a language, such as effects and music. They come first.</summary>
 	public int CommonCount { get; }
@@ -37,6 +43,8 @@ public sealed class MilesBank
 	public int LocalizedCount { get; }
 
 	public int Count => CommonCount + LocalizedCount;
+
+	public int EventCount { get; }
 
 	public int Languages { get; }
 
@@ -57,8 +65,14 @@ public sealed class MilesBank
 		CommonCount = BinaryPrimitives.ReadInt32LittleEndian( header.AsSpan( 0x38 ) );
 		LocalizedCount = BinaryPrimitives.ReadInt32LittleEndian( header.AsSpan( 0x3C ) );
 		_strings = BinaryPrimitives.ReadInt64LittleEndian( header.AsSpan( 0x48 ) );
+		EventCount = BinaryPrimitives.ReadInt32LittleEndian( header.AsSpan( 0x1C ) );
+		_curveSize = BinaryPrimitives.ReadInt32LittleEndian( header.AsSpan( 0x24 ) );
+		_eventData = BinaryPrimitives.ReadUInt32LittleEndian( header.AsSpan( 0x2C ) );
+		_events = BinaryPrimitives.ReadInt64LittleEndian( header.AsSpan( 0x68 ) );
+		_curveData = BinaryPrimitives.ReadInt64LittleEndian( header.AsSpan( 0x78 ) );
+		_curves = new Lazy<MilesCurves>( () => new MilesCurves( Read( _curveData, _curveSize ), offset => ReadStrings( [offset] )[0] ) );
 		var streams = BinaryPrimitives.ReadInt64LittleEndian( header.AsSpan( 0x90 ) );
-		if ( CommonCount < 0 || LocalizedCount < 0 || size > length )
+		if ( CommonCount < 0 || LocalizedCount < 0 || EventCount < 0 || size > length )
 			throw new InvalidDataException( "The sound bank's header is damaged." );
 		_records = size - 4 - (CommonCount + (long)LocalizedCount * Languages) * MilesSound.RecordSize;
 		if ( _records <= 0 )
@@ -80,26 +94,54 @@ public sealed class MilesBank
 		return MilesSound.Read( Read( _records + record * MilesSound.RecordSize, MilesSound.RecordSize ), Languages );
 	}
 
+	public MilesEvent ReadEvent( int number )
+	{
+		if ( number < 0 || number >= EventCount )
+			throw new ArgumentOutOfRangeException( nameof( number ) );
+		const int headerSize = 4;
+		var start = _eventData + BinaryPrimitives.ReadUInt32LittleEndian( Read( _events + number * (long)EventEntrySize + 4, 4 ) );
+		var header = Read( start, headerSize );
+		var packed = Read( start + headerSize, BinaryPrimitives.ReadUInt16LittleEndian( header.AsSpan( 2 ) ) );
+		return new MilesEvent( MilesEvent.Unpack( packed, BinaryPrimitives.ReadUInt16LittleEndian( header ) ), _curves.Value, Count );
+	}
+
+	/// <summary>Reads the names of a range of events.</summary>
+	public string[] ReadEventNames( int first, int count )
+	{
+		var entries = Read( _events + first * (long)EventEntrySize, count * EventEntrySize );
+		var offsets = new uint[count];
+		for ( var i = 0; i < count; i++ )
+			offsets[i] = BinaryPrimitives.ReadUInt32LittleEndian( entries.AsSpan( i * EventEntrySize ) );
+		return ReadStrings( offsets );
+	}
+
 	/// <summary>Reads the names of a range of sounds.</summary>
 	public string[] ReadNames( int first, int count )
 	{
-		if ( count == 0 )
-			return [];
-
 		var records = Read( _records + (long)first * MilesSound.RecordSize, count * MilesSound.RecordSize );
 		var offsets = new uint[count];
-		uint min = uint.MaxValue, max = 0;
 		for ( var i = 0; i < count; i++ )
-		{
 			offsets[i] = MilesSound.ReadNameOffset( records.AsSpan( i * MilesSound.RecordSize ) );
-			min = Math.Min( min, offsets[i] );
-			max = Math.Max( max, offsets[i] );
+		return ReadStrings( offsets );
+	}
+
+	/// <summary>Reads names that are close to each other in the string table.</summary>
+	string[] ReadStrings( uint[] offsets )
+	{
+		if ( offsets.Length == 0 )
+			return [];
+
+		uint min = uint.MaxValue, max = 0;
+		foreach ( var offset in offsets )
+		{
+			min = Math.Min( min, offset );
+			max = Math.Max( max, offset );
 		}
 
 		const int maxName = 512;
 		var strings = Read( _strings + min, (int)Math.Min( max - min + maxName, _length - _strings - min ) );
-		var names = new string[count];
-		for ( var i = 0; i < count; i++ )
+		var names = new string[offsets.Length];
+		for ( var i = 0; i < names.Length; i++ )
 		{
 			var name = strings.AsSpan( (int)(offsets[i] - min) );
 			var end = name.IndexOf( (byte)0 );
