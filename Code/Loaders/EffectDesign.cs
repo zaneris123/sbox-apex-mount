@@ -189,11 +189,12 @@ internal sealed partial class EffectDesign
 				else
 					Drop( o, $"field {o.Int( 0x0C )}" );
 				break;
-			case EffectOperatorType.ColorRandom:
+			case EffectOperatorType.ColorRandom or EffectOperatorType.ColorLitPerParticle:
 				_color = (o.Color( 0x18 ), o.Color( 0x1C ));
 				// Half or more from the light there: s&box lights such sprites themselves.
 				IsLit = o.Float( 0x20 ) >= 0.5f;
-				_brightness.ScaleInitial( o.Float( 0x34 ), o.Float( 0x34 ) );
+				var brightness = o.Float( o.Type == EffectOperatorType.ColorRandom ? 0x34 : 0x28 );
+				_brightness.ScaleInitial( brightness, brightness );
 				break;
 			case EffectOperatorType.RotationRandom:
 				_roll.SetInitial( o.Float( 8 ) + o.Float( 0 ), o.Float( 8 ) + o.Float( 4 ) );

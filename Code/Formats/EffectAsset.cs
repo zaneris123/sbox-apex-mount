@@ -29,6 +29,8 @@ public enum EffectOperatorType : ushort
 	CollisionViaTraces = 0x0A,
 	/// <summary>0 color, 4 start, 8 end, C ease.</summary>
 	ColorFade = 0x0B,
+	/// <summary>18 and 1C colors, 20 how much the light there tints them, 28 and 2C brightness.</summary>
+	ColorLitPerParticle = 0x0D,
 	/// <summary>18 and 1C colors, 20 how much the light there tints them, 34 and 38 brightness.</summary>
 	ColorRandom = 0x0E,
 	EmitDecal = 0x17,
