@@ -18,7 +18,7 @@ internal sealed class SoundEventLoader( SoundBank bank, int number, string name,
 	/// <summary>How many mixes of several voices are made at most.</summary>
 	const int MaxMixes = 4;
 	/// <summary>How far a sound without a falloff is heard, if it's one that's in the world.</summary>
-	const float DefaultDistance = 15000;
+	internal const float DefaultDistance = 15000;
 	const int FalloffPoints = 17;
 
 	protected override object Load()
@@ -29,7 +29,7 @@ internal sealed class SoundEventLoader( SoundBank bank, int number, string name,
 			var all = bank.ReadVoices( number );
 			if ( voice >= all.Count )
 				return null;
-			voices = SoundVoice.Select( voice == AllVoices ? all : [all[voice]], name, voice == AllVoices );
+			voices = SoundVoice.Select( all, name, voice == AllVoices ? null : voice );
 		}
 		catch ( Exception e ) when ( e.IsUnreadable() )
 		{
@@ -69,7 +69,7 @@ internal sealed class SoundEventLoader( SoundBank bank, int number, string name,
 	}
 
 	/// <summary>The distance at which the voices together are the loudest, and the one from which they aren't heard. 0: heard everywhere.</summary>
-	static (float LoudestAt, float Reach) Range( SoundVoice[] voices )
+	internal static (float LoudestAt, float Reach) Range( SoundVoice[] voices )
 	{
 		const int steps = 400;
 		const float inaudible = 0.01f;

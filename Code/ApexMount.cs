@@ -51,7 +51,7 @@ public sealed partial class GameMount : BaseGameMount
 	SoundBank _sounds;
 
 	/// <summary>Opens the game's sounds, to stay open until shutdown. Null when it has none.</summary>
-	internal SoundBank OpenSounds() => _sounds = SoundBank.Open( this );
+	internal SoundBank OpenSounds() => _sounds ??= SoundBank.Open( this );
 
 	/// <summary>
 	/// Whether paks are read patched, as the game has them: from the patch patch_master.rpak names for them (else their

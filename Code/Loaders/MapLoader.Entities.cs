@@ -123,6 +123,7 @@ partial class MapLoader
 		var modelled = BuildModelEntities( entities, world, models );
 		var points = BuildPointEntities( entities, world );
 		BuildTriggers( entities, world );
+		BuildSounds( entities, world );
 		points.Enabled = true;
 		modelled.Enabled = true;
 		BuildSpawnPoints( entities, world );

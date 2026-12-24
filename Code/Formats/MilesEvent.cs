@@ -20,7 +20,8 @@ namespace ApexMount.Formats;
 ///        type: low half 0 volume in dB, 1 pitch in semitones, 2 delay in ms, 3 not known. They add to the step's.
 /// sounds: a tree of { u8 kind, u8 weight, u16 children }. With children: 8 bytes, then the offset of each, u16, in dwords from the
 ///        root. Without: u32 the sound's number in the bank (-1: silence). One sound is picked each time.
-/// rest:  +0x40 u32 how often the sound plays (0: until it's stopped)
+/// rest:  +0x08 u16 number of rules   +0x38 the pause before it starts again, in ms: a value   +0x40 u32 how often the sound plays (0:
+///        until it's stopped)   +0x64 the rules, 36 bytes each. One that begins with u16 0, u8 4, u8 1, u8 3 starts it again when it ends.
 /// </code>
 /// </summary>
 public sealed class MilesEvent
@@ -79,6 +80,7 @@ public sealed class MilesEvent
 		var volume = curves.ReadValue( U32( step, 0x40 ) );
 		var pitch = curves.ReadValue( U32( step, 0x3C ) );
 		var delay = curves.ReadValue( U32( step, 0x54 ) );
+		MilesValue? pause = StartsAgain( step[rest..] ) ? curves.ReadValue( U32( step, rest + 0x38 ) ) : null;
 
 		while ( layer < rest )
 		{
@@ -104,6 +106,7 @@ public sealed class MilesEvent
 				{
 					Sounds = choices,
 					Plays = loops,
+					Pause = pause,
 					Gain = F32( step, 0x10 ),
 					PitchRatio = F32( step, 0x14 ),
 					DistanceScale = F32( step, 0x18 ) * F32( step, 0x4C ),
@@ -113,6 +116,16 @@ public sealed class MilesEvent
 					Delay = delays,
 				} );
 		}
+	}
+
+	static bool StartsAgain( ReadOnlySpan<byte> rest )
+	{
+		const int rules = 0x64, ruleSize = 36;
+		ReadOnlySpan<byte> again = [0, 0, 4, 1, 3, 0, 0, 0];
+		for ( int i = 0, count = U16( rest, 8 ); i < count && rules + (i + 1) * ruleSize <= rest.Length; i++ )
+			if ( rest.Slice( rules + i * ruleSize, again.Length ).SequenceEqual( again ) )
+				return true;
+		return false;
 	}
 
 	static void ReadSounds( ReadOnlySpan<byte> step, int root, int node, List<int> sounds, int soundCount, int depth )
@@ -224,6 +237,9 @@ public sealed class MilesVoice
 
 	/// <summary>How often the sound plays in a row. 0: until it's stopped.</summary>
 	public int Plays { get; init; }
+
+	/// <summary>How long after it ended it starts again, with another of its sounds, in milliseconds. Null when it doesn't.</summary>
+	public MilesValue? Pause { get; init; }
 
 	public float Gain { get; init; }
 	public float PitchRatio { get; init; }

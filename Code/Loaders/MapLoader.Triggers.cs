@@ -46,6 +46,7 @@ partial class MapLoader
 			// The shape is in the colliders now, and is most of the entity's text.
 			MapEntity.Attach( go, entity.Where( kv => !kv.Key.StartsWith( TriggerShapeKey ) ).ToDictionary( kv => kv.Key, kv => kv.Value ) );
 			go.Tags.Add( "trigger" );
+			AddSoundArea( go, entity );
 		}
 		if ( unreadable > 0 )
 			Log.Warning( $"{MapName}: {unreadable} triggers were left out, their shapes could not be read." );

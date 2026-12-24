@@ -44,6 +44,9 @@ were tested, and there will be rough edges.
 - **Maps** as scenes (`mount://apex/maps/<map>.scene`): world geometry split into cells, static props, and entities
   placed as models with their classname, keyvalues and tags (for example `door`) but no behaviour. Trigger volumes
   (lava, deadly pits, places without ziplines, ...) are trigger colliders with the same data and the tag `trigger`.
+  The map's own sounds play while the game runs: humming lights, creaking metal and wind along an edge where they are
+  (`MapSound`), and the background of each area (`MapSoundArea`). Only those near the listener are loaded. Both are
+  ordinary components, with a volume, to change or remove.
   Doors, ziplines, damage and so on are game code, left to whoever uses the map. Map scenes keep s&box's generated navmesh but without its
   automatic jump and drop links: a battle royale map makes tens of thousands, which stall the editor. Turn the
   scene's navmesh GenerateLinks setting on to have them.
@@ -80,6 +83,8 @@ were tested, and there will be rough edges.
   all frames, but two things are approximate: how the energy of the upper frequencies is spread within a band (measured), and the
   noise that stands in for what the encoder left out (our own). Five sounds can't be decoded: three at 32 kHz, one with a
   setting that isn't known, and one without a header.
+- **Map sounds leave out what isn't understood.** How the game picks between areas is worked out from the maps' own
+  priorities. An area's kind of room is kept in its data but not used, as s&box works out echo from the walls itself.
 - **Sound events are as they sound at rest.** What the game changes while it runs (how full the magazine is, how fast someone
   moves) is taken for a full magazine, standing still and so on. Filters over the distance, the steps that stop or limit
   other sounds, and one kind of setting that isn't understood are left out. A plain sound (`.vsnd`) loops if its name says so

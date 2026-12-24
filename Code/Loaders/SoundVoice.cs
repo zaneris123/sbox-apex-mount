@@ -30,14 +30,17 @@ internal sealed class SoundVoice
 	/// the others would come again each time around.
 	/// </summary>
 	/// <param name="name">The event's name. Guns' loops are played 2 or 40 times, not forever: longer than anyone fires. That they're loops is in the name.</param>
-	/// <param name="together">They'll be one sound. In a loop, that includes the voices that are played once since they're long enough.</param>
-	public static SoundVoice[] Select( IReadOnlyList<MilesVoice> voices, string name, bool together )
+	/// <param name="only">Just this one of them, if it's heard, to be played apart from the others. Otherwise they'll be one sound: in a loop, that
+	/// includes the voices that are played once since they're long enough.</param>
+	public static SoundVoice[] Select( IReadOnlyList<MilesVoice> voices, string name, int? only = null )
 	{
-		var loopsFrom = !IsLoop( name ) ? int.MaxValue : together ? 1 : 2;
+		var loopsFrom = !IsLoop( name ) ? int.MaxValue : only is null ? 1 : 2;
 		var heard = Heard( false );
 		// Silent while standing still, for example.
 		if ( heard.Length == 0 )
 			heard = Heard( true );
+		if ( only is { } number )
+			return heard.Where( v => v._voice == voices[number] ).ToArray();
 		return heard.Any( v => v.Loops ) ? heard.Where( v => v.Loops ).ToArray() : heard;
 
 		SoundVoice[] Heard( bool full ) => voices.Select( v => new SoundVoice( v, full, loopsFrom ) ).Where( v => v.IsHeard ).ToArray();
@@ -52,7 +55,11 @@ internal sealed class SoundVoice
 	}
 
 	public IReadOnlyList<int> Sounds => _voice.Sounds;
-	public bool Loops => _voice.Plays <= 0 || _voice.Plays >= _loopsFrom;
+	public bool Loops => _voice.Plays <= 0 || _voice.Plays >= _loopsFrom || Pause is { Max: <= 0 };
+
+	/// <summary>How many seconds after it ended it starts again. Null when it doesn't.</summary>
+	public (float Min, float Max)? Pause => _voice.Pause is { } pause ? (Math.Max( pause.Min, 0 ) / 1000, Math.Max( pause.Max, 0 ) / 1000) : null;
+
 	public int Plays => _voice.Plays;
 	public bool HasFalloff => _voice.Falloff is not null;
 
