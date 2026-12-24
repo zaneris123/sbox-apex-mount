@@ -95,7 +95,7 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 		if ( source.EmissiveGuid != 0 )
 		{
 			var emissive = source.EmissiveTint;
-			material.Set( "g_vR2EmissiveTint", new Vector4( emissive.R, emissive.G, emissive.B, source.AlphaModulatesEmissive ? 1 : 0 ) );
+			material.Set( "g_vR2EmissiveTint", new Vector4( new Vector3( emissive.R, emissive.G, emissive.B ) * MapLoader.LightScale, source.AlphaModulatesEmissive ? 1 : 0 ) );
 			if ( source.Glow is { } glow )
 				SetGlow( glow );
 		}

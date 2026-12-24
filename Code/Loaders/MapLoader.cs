@@ -37,8 +37,11 @@ internal sealed partial class MapLoader : SceneLoader<GameMount>
 	public override string Title => RequestedName is null ? MapName
 		: IsRedirect ? $"{RequestedName} (not installed: loads {MapName})" : $"{RequestedName} (latest: {MapName})";
 
-	/// <summary>Light colours carry a 0-255 brightness; this maps them onto s&amp;box intensities (as RespawnMapLoader).</summary>
-	const float LightScale = 0.5f;
+	/// <summary>
+	/// Light colours carry a 0-255 brightness; this maps them onto s&amp;box intensities (as RespawnMapLoader). What glows is
+	/// scaled by it too (<see cref="MaterialLoader"/>), or it would outshine the light around it.
+	/// </summary>
+	internal const float LightScale = 0.5f;
 
 	/// <summary>How many models or materials are read at a time: enough to keep every core busy.</summary>
 	const int PrefetchBatch = 64;
