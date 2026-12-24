@@ -65,6 +65,9 @@ public interface IMaterialSource
 	/// <summary>Drawn from both sides (cloth, tarps, foliage, thin panels).</summary>
 	bool IsTwoSided => false;
 
+	/// <summary>The back of a two-sided surface is lit by the mesh's normal as it is, not turned over.</summary>
+	bool KeepsBackNormals => false;
+
 	/// <summary>Depth-biased onto the surface it lies on (decals, posters, painted lines).</summary>
 	bool IsDecal => false;
 
@@ -168,6 +171,7 @@ internal static class MaterialSource
 					use.LayerBlend, m.ZUpBlend, m.LayerBlendRamp, m.AlbedoTint2, use.Albedo2Uv ?? TextureUvMapping.Identity, use.LayerBlendUv ?? TextureUvMapping.Identity, use.BlendsToClear,
 					Detail( TextureRole.Detail2, use.Detail2Uv ) )
 				: null,
+			KeepsBackNormals = use.KeepsBackNormals,
 			Detail = Detail( TextureRole.Detail, use.DetailUv ),
 			Glow = m.EmissiveGuid == 0 || m.IsUnlitEffect || !m.HasUberBuffer ? null
 				: new MaterialGlow( m.EmissiveMultiplyGuid, use.Emissive, m.EmissiveHeightFalloff, IsSrgb( m.EmissiveGuid ), IsSrgb( m.EmissiveMultiplyGuid ) ),
@@ -191,6 +195,7 @@ internal static class MaterialSource
 		public (float Exponent, float Inner, float Outer)? AlphaEdgeFade { get; init; }
 		public (float Scale, float Bias)? AlphaDistanceFade { get; init; }
 		public MaterialLayer SecondLayer { get; init; }
+		public bool KeepsBackNormals { get; init; }
 		public MaterialDetail Detail { get; init; }
 		public MaterialGlow Glow { get; init; }
 	}

@@ -558,6 +558,8 @@ partial class DxilShader
 				if ( !IsDxOp( v ) )
 					continue;
 				var op = OpCode( v );
+				if ( op == 4 && ConstArg( v, 1 ) is long element && inputs.TryGetValue( (int)element, out var read ) && read.Semantic == "SV_ISFRONTFACE" )
+					shader.ReadsFrontFace = true;
 				// Sample, SampleBias, SampleLevel, SampleGrad, SampleCmp, SampleCmpLevelZero: (srv, sampler, coord0, coord1, ...).
 				if ( op is >= 60 and <= 65 && v.Operands.Length > 4 && handles.TryGetValue( v.Operands[1], out var srv ) && srv.Class == 0 && srv.Space == 0
 					&& srv.Register < MaterialRegisters )

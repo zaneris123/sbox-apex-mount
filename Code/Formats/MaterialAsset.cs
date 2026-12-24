@@ -102,11 +102,13 @@ public enum LayerBlendMode
 /// <param name="LayerBlendUv">Where the blend mask is sampled, as <paramref name="AlbedoUv"/>.</param>
 /// <param name="BlendsToClear">There is no second layer: the blend fades the material out ("_b2t", blend to transparent: snow and
 /// dirt laid over a road). The game's opacity is the albedo's alpha times 1 - blend.</param>
+/// <param name="KeepsBackNormals">The pixel shader lights the back of a surface by the mesh's normal as it is, so both sides
+/// alike (most plants, whose normals point up), rather than turning it over (<see cref="DxilShader.ReadsFrontFace"/>).</param>
 /// <param name="DetailUv">Where the detail texture is sampled, as <paramref name="AlbedoUv"/>; null without one.</param>
 /// <param name="Detail2Uv">Where the second layer's detail texture is sampled, as <paramref name="AlbedoUv"/>.</param>
 public readonly record struct MaterialShaderUse( TextureUvMapping? AlbedoUv, bool AlphaEdgeFade, bool AlphaDistanceFade, bool AlphaModulatesEmissive,
 	LayerBlendMode LayerBlend = LayerBlendMode.None, TextureUvMapping? Albedo2Uv = null, TextureUvMapping? LayerBlendUv = null, bool BlendsToClear = false,
-	TextureUvMapping? DetailUv = null, TextureUvMapping? Detail2Uv = null, EmissiveUse Emissive = default );
+	bool KeepsBackNormals = false, TextureUvMapping? DetailUv = null, TextureUvMapping? Detail2Uv = null, EmissiveUse Emissive = default );
 
 /// <summary>
 /// What a pixel shader makes of the emissive: <c>emissive.rgb * tint * multiply.rgb</c>, and where it has a height mask times
@@ -539,6 +541,7 @@ public sealed class MaterialAsset
 			secondLayer ? Uv( TextureRole.Albedo2 ) : null,
 			layered ? Uv( TextureRole.LayerBlend ) : null,
 			layered && !secondLayer,
+			!pixel.ReadsFrontFace,
 			Uv( TextureRole.Detail ),
 			secondLayer ? Uv( TextureRole.Detail2 ) : null,
 			ReadEmissiveUse( vertex, pixel, secondLayer && GetTexture( TextureRole.Emissive2 ) == 0 ) );

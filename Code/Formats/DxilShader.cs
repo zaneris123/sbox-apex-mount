@@ -59,6 +59,12 @@ public sealed partial class DxilShader
 	/// </summary>
 	public bool ZUpBlendUsesNormalMap { get; private set; }
 
+	/// <summary>
+	/// The pixel shader asks which side it draws (SV_IsFrontFace). Every lit one that does turns the mesh's normal over on
+	/// the back, and does nothing else with it.
+	/// </summary>
+	public bool ReadsFrontFace { get; private set; }
+
 	/// <summary>True for a pixel shader (program kind 0), false for a vertex shader.</summary>
 	public bool IsPixelShader { get; private set; }
 

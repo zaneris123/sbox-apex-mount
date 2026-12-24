@@ -148,7 +148,11 @@ internal sealed class MaterialLoader( string pakName, ulong guid ) : ResourceLoa
 				material.Set( "g_flR2AlphaReference", source.AlphaTestReference );
 		}
 		if ( source.IsTwoSided )
+		{
 			material.SetFeature( "F_DOUBLE_SIDED", 1 );
+			if ( source.KeepsBackNormals )
+				material.Set( "g_flR2KeepBackNormals", 1f );
+		}
 		if ( source.IsDecal )
 			material.SetFeature( "F_R2DECAL", 1 );
 		SetProbeLit( material, true );

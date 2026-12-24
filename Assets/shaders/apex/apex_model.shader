@@ -88,6 +88,7 @@ public struct ApexModel : ISurface
 	float LightmapScale = 1;
 	float UseColorAlpha;
 	float R2AlphaReference = 0.5;
+	float R2KeepBackNormals;                               // 1: both sides are lit by the mesh's normal as it is
 
 	// The material's CBufUberStatic, used as its shader set's features say (MaterialLoader)
 	float4 R2AlbedoTint = 1;                               // c_albedoTint, c_opacity
@@ -220,6 +221,15 @@ public struct ApexModel : ISurface
 		return saturate( ( z - R2ZUpBlend.y ) / ( R2ZUpBlend.x - R2ZUpBlend.y ) ) * R2ZUpBlend.z;
 	}
 
+	// The engine turns the normal over on back faces. Many of the game's shaders don't, plants' above all: their normals point
+	// up, and turned over they'd light half the blades from the ground.
+	SurfaceInput<Varyings> Facing( SurfaceInput<Varyings> i )
+	{
+		if ( R2KeepBackNormals > 0.5 && !i.FrontFace )
+			i.Normal = -i.Normal;
+		return i;
+	}
+
 	ApexRead Read( SurfaceInput<Varyings> i )
 	{
 		ApexRead r;
@@ -302,7 +312,7 @@ public struct ApexModel : ISurface
 
 	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
 	{
-		Output( Read( i ), o );
+		Output( Read( Facing( i ) ), o );
 	}
 
 	// The game's sky term: a dominant sky direction whose length is how much sky is seen. Its shaders have two, picked at run
@@ -375,6 +385,7 @@ public struct ApexModel : ISurface
 	public float4 Shade<L : ISurfaceLighting>( SurfaceInput<Varyings> i, L lighting, inout SurfaceOutput o )
 	{
 #if PROGRAM != VFX_PROGRAM_VS
+		i = Facing( i );
 		ApexRead r = Read( i );
 		Output( r, o );
 		// The engine tests an opaque material's alpha after Shade; a blended one keeps its alpha, so it's tested here
