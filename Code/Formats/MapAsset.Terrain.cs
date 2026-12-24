@@ -13,7 +13,8 @@ namespace ApexMount.Formats;
 /// <para><b>Tiles</b> are leaves of type 10 in the world's collision tree (see <see cref="ModelCollision"/> for the tree; lumps
 /// 0x12 nodes and 0x13 leaves). A tile is u16 x and y of its first point, u8 points in x and y (9, or 17 to 129 where it's
 /// flat), u8 unknown, u8 step, float the error its step makes, u32 offset in lump 0x16, float base height, float scale, then
-/// its surface properties.</para>
+/// its surfaces: a u64 with a bit for each quad between its samples, row by row, set where the surface changes (always in the
+/// first), then a u16 for each bit that's set, which counts the surface properties of lump 0x11.</para>
 /// <para><b>Lump 0x16</b>: a tile has a byte for every step-th point, both edges included, row by row: 1 to 255 for base to
 /// base + 254 * scale, or 0 where there's a hole.</para>
 /// </summary>
@@ -23,7 +24,8 @@ public sealed partial class MapAsset
 
 	/// <param name="Size">Cells along each side; there is a height at every corner, so Size + 1 a side.</param>
 	/// <param name="Heights">By y, then x; NaN where there is no terrain.</param>
-	public sealed record Terrain( System.Numerics.Vector3 Origin, float CellX, float CellY, int Size, float[] Heights );
+	/// <param name="Surfaces">What each cell is made of (<see cref="SurfaceProperty.Id"/>), by y, then x.</param>
+	public sealed record Terrain( System.Numerics.Vector3 Origin, float CellX, float CellY, int Size, float[] Heights, byte[] Surfaces );
 
 	/// <summary>The map's terrain, or null when it has none, read with <paramref name="parallelFor"/> (from, to, body).</summary>
 	public Terrain ReadTerrain( Action<int, int, Action<int>> parallelFor )
@@ -37,18 +39,23 @@ public sealed partial class MapAsset
 		if ( size != height || size is 0 or > 8192 )
 			throw new InvalidDataException( $"{Name}: a terrain of {size} by {height} cells." );
 
-		var terrain = new Terrain( V3( header, 0 ), F( header, 12 ), F( header, 16 ), size, new float[(size + 1) * (size + 1)] );
+		var terrain = new Terrain( V3( header, 0 ), F( header, 12 ), F( header, 16 ), size, new float[(size + 1) * (size + 1)], new byte[size * size] );
 		Array.Fill( terrain.Heights, float.NaN );
 		var leaves = GetLump( LumpCollisionLeaves );
 		var tiles = FindTerrainTiles( GetLump( LumpCollisionNodes ), leaves );
 		// Finer tiles first, so where two meet the edge follows the coarser one's straight line and leaves no crack.
 		tiles.Sort( ( a, b ) => leaves[a + 7].CompareTo( leaves[b + 7] ) );
+		if ( !TryGetLump( LumpSurfaceProperties, out var properties ) )
+			properties = [];
 		// Each band of rows takes the tiles in that order, so the bands can be filled side by side.
 		const int Band = 256;
 		parallelFor( 0, size / Band + 1, band =>
 		{
 			foreach ( var tile in tiles )
+			{
 				AddTerrainTile( terrain, leaves.AsSpan( tile ), samples, band * Band, (band + 1) * Band );
+				AddTerrainSurfaces( terrain, leaves.AsSpan( tile ), properties, band * Band, (band + 1) * Band );
+			}
 		} );
 
 		lock ( _lock )
@@ -135,6 +142,24 @@ public sealed partial class MapAsset
 				if ( !float.IsNaN( z ) )
 					heights[column] = z;
 			}
+		}
+	}
+
+	/// <summary>Fills in what a tile's cells are made of, those in rows [<paramref name="firstRow"/>, <paramref name="endRow"/>) of the terrain.</summary>
+	static void AddTerrainSurfaces( Terrain terrain, ReadOnlySpan<byte> tile, byte[] properties, int firstRow, int endRow )
+	{
+		int x = BinaryPrimitives.ReadUInt16LittleEndian( tile ), y = BinaryPrimitives.ReadUInt16LittleEndian( tile[2..] );
+		int step = tile[7], columns = (tile[4] - 1) / step, rows = (tile[5] - 1) / step;
+		var changes = BinaryPrimitives.ReadUInt64LittleEndian( tile[24..] );
+		var entry = -1;
+		byte surface = 0;
+		for ( var quad = 0; quad < rows * columns; quad++ )
+		{
+			if ( quad < 64 && (changes >> quad & 1) != 0 )
+				surface = SurfaceAt( properties, BinaryPrimitives.ReadUInt16LittleEndian( tile[(32 + ++entry * 2)..] ) );
+			int left = x + quad % columns * step, top = y + quad / columns * step;
+			for ( var row = Math.Max( top, firstRow ); row < Math.Min( top + step, Math.Min( endRow, terrain.Size ) ); row++ )
+				terrain.Surfaces.AsSpan( row * terrain.Size + left, step ).Fill( surface );
 		}
 	}
 }

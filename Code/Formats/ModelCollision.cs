@@ -17,16 +17,21 @@ namespace ApexMount.Formats;
 /// <para><b>Collision data</b> (offsets are relative to it): i32 content masks offset, i32 surface properties offset, i32
 /// surface names offset, i32 shape count, then the shapes (0x28 each): i32 unknown, i32 nodes offset, i32 vertices offset,
 /// i32 leaves offset, i32 surface property data offset, u8 and u8 its counts, 2 bytes padding, float3 origin, float scale.</para>
+/// <para><b>Surfaces</b>: a surface property is 8 bytes: u16 flags, u8 row, u8 content mask index, i32 name offset (names are
+/// blank in models). The first shape's surface property data says what each row is made of, for all shapes: first count sets (for
+/// other skins; the first is the default's) of second count rows of u8 surface number (<see cref="SurfaceProperty.Id"/>), u8 that of
+/// a blended material's upper layer (else the same again), 2 bytes padding. The movement shape always names property 0, whatever
+/// it stands for.</para>
 /// <para><b>Node</b> (0x40, a 4-wide bounding volume tree; node 0 is the root): i16[24] child bounds, then four u32 with a
 /// child index in the high 24 bits each. The first's low byte is the node's content mask index; the third's holds the types
 /// of children 0 and 1 (4 bits each), the fourth's those of children 2 and 3. See <see cref="ChildType"/>.</para>
 /// <para><b>Leaves</b> are addressed in dwords. A list is a u32 count, that many (u8 content mask index, u8 type, u16
-/// length in dwords), then the leaves back to back. A polygon leaf is a u32 (12 bits surface, 4 bits count - 1, 16 bits base
-/// vertex / 1024) and a u32 per polygon: the first vertex relative to the previous polygon's (11 bits, 10 for a
-/// parallelogram), then the second and third relative to the first + 1 (9 bits each); the rest is edge flags. A
-/// parallelogram's fourth corner is b + c - a. A hull leaf is u8 vertex, face, triangle leaf and parallelogram leaf counts,
-/// float3 origin, float scale, its packed vertices, 3 bytes per face, then the polygon leaves. Packed vertices are i16[3],
-/// the high halves of 32 bit values to scale.</para>
+/// length in dwords), then the leaves back to back. A polygon leaf is a u32 (11 bits surface property, 1 bit set when it's of
+/// its upper layer, 4 bits count - 1, 16 bits base vertex / 1024) and a u32 per polygon: the first vertex relative to the
+/// previous polygon's (11 bits, 10 for a parallelogram), then the second and third relative to the first + 1 (9 bits each); the
+/// rest is edge flags. A parallelogram's fourth corner is b + c - a. A hull leaf is u8 vertex, face, triangle leaf and
+/// parallelogram leaf counts, float3 origin, float scale, its packed vertices, 3 bytes per face, then the polygon leaves. Packed
+/// vertices are i16[3], the high halves of 32 bit values to scale.</para>
 /// The layout was worked out by the r5reloaded and RSX projects.
 /// </summary>
 public sealed class ModelCollision
@@ -34,6 +39,8 @@ public sealed class ModelCollision
 	/// <summary>Three floats per vertex.</summary>
 	public float[] Positions { get; private init; }
 	public int[] Indices { get; private init; }
+	/// <summary>What each triangle is made of (<see cref="SurfaceProperty.Id"/>).</summary>
+	public byte[] Surfaces { get; private init; }
 
 	const int OffsetField = 0xE6, MovementShapeField = 0xE8;
 	const int ShapeSize = 0x28, NodeSize = 0x40, MaxDepth = 128;
@@ -51,10 +58,19 @@ public sealed class ModelCollision
 		if ( start == 0 )
 			return null;
 
-		var reader = new Reader( data, start, data[MovementShapeField] );
+		var shape = data[MovementShapeField];
+		var reader = new Reader( data, start, shape );
 		reader.ReadTree( model.Name );
-		return reader.Indices.Count == 0 ? null
-			: new ModelCollision { Positions = reader.Positions.ToArray(), Indices = reader.Indices.ToArray() };
+		if ( reader.Indices.Count == 0 )
+			return null;
+		var collision = new ModelCollision { Positions = reader.Positions.ToArray(), Indices = reader.Indices.ToArray(), Surfaces = reader.Surfaces.ToArray() };
+		if ( shape is not (0 or 0xFF) && reader.HasSeveralSurfaces )
+		{
+			var detailed = new Reader( data, start, 0 );
+			detailed.ReadTree( model.Name );
+			new SurfaceFinder( detailed.Positions, detailed.Indices, detailed.Surfaces ).Assign( collision );
+		}
+		return collision;
 	}
 
 	/// <summary>
@@ -72,13 +88,14 @@ public sealed class ModelCollision
 	{
 		public readonly List<float> Positions = [];
 		public readonly List<int> Indices = [];
+		public readonly List<byte> Surfaces = [];
 
 		/// <summary>When set, hulls of any contents go here as corners, and nothing is made into triangles.</summary>
 		public List<float[]> Hulls { get; init; }
 
 		readonly byte[] _data;
 		readonly Dictionary<(float X, float Y, float Z), int> _vertices = [];
-		readonly int _masks, _nodes, _verts, _leaves;
+		readonly int _masks, _nodes, _verts, _leaves, _properties, _surfaceRows, _surfaceRowCount;
 		readonly Packing _packing;
 
 		/// <summary>Where packed vertices sit and how they unpack.</summary>
@@ -97,6 +114,10 @@ public sealed class ModelCollision
 			_nodes = start + I32( s + 0x4 );
 			_verts = start + I32( s + 0x8 );
 			_leaves = start + I32( s + 0xC );
+			const int first = 0x10;
+			_properties = start + I32( start + 0x4 );
+			_surfaceRows = start + I32( start + first + 0x10 );
+			_surfaceRowCount = data[start + first + 0x15];
 			_packing = ReadPacking( s + 0x18, _verts );
 		}
 
@@ -105,6 +126,26 @@ public sealed class ModelCollision
 		float F32( int o ) => BinaryPrimitives.ReadSingleLittleEndian( _data.AsSpan( o ) );
 		short I16( int o ) => BinaryPrimitives.ReadInt16LittleEndian( _data.AsSpan( o ) );
 		uint Mask( uint index ) => U32( _masks + (int)index * 4 );
+
+		/// <summary>Whether the model's rows (of the default skin) aren't all of one surface.</summary>
+		public bool HasSeveralSurfaces
+		{
+			get
+			{
+				for ( var i = 0; i < _surfaceRowCount; i++ )
+					if ( _data[_surfaceRows + i * 4] != _data[_surfaceRows] || _data[_surfaceRows + i * 4 + 1] != _data[_surfaceRows] )
+						return true;
+				return false;
+			}
+		}
+
+		/// <summary>What a polygon leaf is made of; 0, the default surface, when it doesn't say.</summary>
+		byte Surface( uint header )
+		{
+			var row = _data[_properties + (int)(header & 0x7FF) * 8 + 2];
+			return row < _surfaceRowCount ? _data[_surfaceRows + row * 4 + (int)(header >> 11 & 1)] : (byte)0;
+		}
+
 		Packing ReadPacking( int o, int vertices ) => new( vertices, F32( o ), F32( o + 4 ), F32( o + 8 ), F32( o + 12 ) * 65536f );
 
 		/// <summary>Reads everything from the root down.</summary>
@@ -203,6 +244,7 @@ public sealed class ModelCollision
 			var count = (int)(header >> 12 & 0xF) + 1;
 			var vertex = (int)(header >> 16) << 10;
 			var firstBits = parallelograms ? 10 : 11;
+			var surface = Surface( header );
 			for ( var i = 0; i < count; i++ )
 			{
 				var polygon = U32( o + 4 + i * 4 );
@@ -210,9 +252,9 @@ public sealed class ModelCollision
 				var a = Vertex( vertex, packing );
 				var b = Vertex( vertex + 1 + (int)(polygon >> firstBits & 0x1FF), packing );
 				var c = Vertex( vertex + 1 + (int)(polygon >> firstBits + 9 & 0x1FF), packing );
-				AddTriangle( a, b, c );
+				AddTriangle( a, b, c, surface );
 				if ( parallelograms )
-					AddTriangle( b, (b.X + c.X - a.X, b.Y + c.Y - a.Y, b.Z + c.Z - a.Z), c );
+					AddTriangle( b, (b.X + c.X - a.X, b.Y + c.Y - a.Y, b.Z + c.Z - a.Z), c, surface );
 			}
 			return o + 4 + count * 4;
 		}
@@ -225,7 +267,7 @@ public sealed class ModelCollision
 			return (p.X + I16( o ) * p.Scale, p.Y + I16( o + 2 ) * p.Scale, p.Z + I16( o + 4 ) * p.Scale);
 		}
 
-		void AddTriangle( (float, float, float) a, (float, float, float) b, (float, float, float) c )
+		void AddTriangle( (float, float, float) a, (float, float, float) b, (float, float, float) c, byte surface )
 		{
 			int ia = Index( a ), ib = Index( b ), ic = Index( c );
 			if ( ia == ib || ib == ic || ia == ic )
@@ -233,6 +275,7 @@ public sealed class ModelCollision
 			Indices.Add( ia );
 			Indices.Add( ib );
 			Indices.Add( ic );
+			Surfaces.Add( surface );
 		}
 
 		int Index( (float X, float Y, float Z) v )
