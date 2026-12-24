@@ -11,8 +11,8 @@ namespace ApexMount.Formats;
 /// <summary>
 /// An Apex Legends map (late 2026 builds, rBSP v52 to v54).
 /// <para>
-/// The map pak (<c>mp_x.rpak</c>) holds one <c>rmap</c> v9 asset whose 0x68 byte header is all zeros in the shipped
-/// files (no pointers, no GUID references, no data page, no starpak): it only marks the pak as a map. The level itself
+/// The map pak (<c>mp_x.rpak</c>) holds one <c>rmap</c> v9 asset, which only describes what covers the terrain of a map that has
+/// one (<see cref="TerrainCover"/>). The 0x68 byte header of the others' is all zeros. The level itself
 /// is a classic Respawn BSP split into wrapped files (<c>wrap</c> assets):
 /// </para>
 /// <list type="bullet">

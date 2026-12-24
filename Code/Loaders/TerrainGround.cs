@@ -29,7 +29,7 @@ partial class MapLoader
 				{
 					var step = SolidStep( x * TerrainBlock, y * TerrainBlock );
 					_solidStep[y * _blocks + x] = step;
-					_drawnStep[y * _blocks + x] = step > TerrainBlendStep && LayersMeet( x * TerrainBlock, y * TerrainBlock ) ? (byte)TerrainBlendStep : step;
+					_drawnStep[y * _blocks + x] = step > TerrainFineStep && NeedsFineStep( x * TerrainBlock, y * TerrainBlock ) ? (byte)TerrainFineStep : step;
 				}
 			} );
 		}
@@ -74,93 +74,115 @@ partial class MapLoader
 			return u >= v ? a + (b - a) * u + (c - b) * v : a + (c - d) * u + (d - a) * v;
 		}
 
-		/// <summary>Whether a block, or the cells around it, have more than one layer between them.</summary>
-		bool LayersMeet( int x0, int y0 )
+		/// <summary>Whether part of a block isn't drawn, or it has more grounds than a material can show.</summary>
+		bool NeedsFineStep( int x0, int y0 )
 		{
 			if ( _layers is null )
 				return false;
 			Span<byte> layers = stackalloc byte[TerrainLayers.MaxPerCell];
-			var first = -1;
-			for ( var y = y0 - 1; y <= y0 + TerrainBlock; y++ )
-				for ( var x = x0 - 1; x <= x0 + TerrainBlock; x++ )
-				{
-					var count = _layers.Read( x, y, layers );
-					var layer = count == 0 ? 255 : layers[0];
-					if ( first < 0 )
-						first = layer;
-					if ( count > 1 || layer != first )
-						return true;
-				}
-			return false;
+			var drawn = 0;
+			for ( var y = y0; y < y0 + TerrainBlock; y++ )
+				for ( var x = x0; x < x0 + TerrainBlock; x++ )
+					if ( _layers.Read( x, y, layers ) > 0 )
+						drawn++;
+			if ( drawn is not (0 or TerrainBlock * TerrainBlock) )
+				return true;
+			FindGrounds( x0, y0, TerrainBlock, out var all );
+			return !all;
 		}
 
-		/// <summary>How much of each layer the four corners of a quad have, and all of them together.</summary>
-		sealed class LayerShares
+		/// <summary>
+		/// The grounds of a square of cells and those around it, which it blends into; the most common when there are more
+		/// than a material can show (<paramref name="all"/> is false). <see cref="GroundSet.Empty"/> when it isn't drawn.
+		/// </summary>
+		GroundSet FindGrounds( int x0, int y0, int step, out bool all )
 		{
-			readonly float[] _corners = new float[4 * 256], _total = new float[256];
-			/// <summary>A bit for each layer that has a share: only those are looked at and cleared, not all 256.</summary>
-			readonly ulong[] _used = new ulong[4];
-
-			public float Of( int corner, int layer ) => _corners[corner * 256 + layer];
-
-			public void Clear()
-			{
-				for ( var layer = Next( 0 ); layer < 256; layer = Next( layer + 1 ) )
+			const int Most = 32;
+			Span<byte> layers = stackalloc byte[TerrainLayers.MaxPerCell], found = stackalloc byte[Most];
+			Span<int> cells = stackalloc int[Most];
+			var count = 0;
+			var drawn = false;
+			// Two on the far sides, as the layers' cells fall up to one behind the heights' (TerrainCover.Size)
+			for ( var y = y0 - 1; y <= y0 + step + 1; y++ )
+				for ( var x = x0 - 1; x <= x0 + step + 1; x++ )
 				{
-					_total[layer] = 0;
-					for ( var corner = 0; corner < 4; corner++ )
-						_corners[corner * 256 + layer] = 0;
+					var has = _layers.Read( x, y, layers );
+					drawn |= has > 0 && x >= x0 && y >= y0 && x < x0 + step && y < y0 + step;
+					for ( var i = 0; i < has; i++ )
+					{
+						var at = found[..count].IndexOf( layers[i] );
+						if ( at < 0 && count < Most )
+							found[at = count++] = layers[i];
+						if ( at >= 0 )
+							cells[at]++;
+					}
 				}
-				Array.Clear( _used );
-			}
-
-			public void Add( int corner, int layer, float share )
+			all = count <= GroundSet.Most;
+			var grounds = GroundSet.Empty;
+			if ( !drawn )
+				return grounds;
+			for ( ; count > GroundSet.Most; count-- )
 			{
-				_corners[corner * 256 + layer] += share;
-				_total[layer] += share;
-				_used[layer >> 6] |= 1UL << (layer & 63);
+				var least = 0;
+				for ( var i = 1; i < count; i++ )
+					if ( cells[i] < cells[least] )
+						least = i;
+				(found[least], cells[least]) = (found[count - 1], cells[count - 1]);
 			}
+			found[..count].Sort();
+			for ( var i = 0; i < count; i++ )
+				grounds = grounds.With( i, found[i] );
+			return grounds;
+		}
 
-			/// <summary>The first layer from this one up that has a share, or 256.</summary>
-			int Next( int layer )
+		/// <summary>
+		/// Joins sets of grounds while a material can show them all, so there are fewer meshes: a piece's most common first.
+		/// Returns the set each is drawn with.
+		/// </summary>
+		static Dictionary<GroundSet, GroundSet> Join( Dictionary<GroundSet, int> quads )
+		{
+			var joined = new List<GroundSet>();
+			foreach ( var (set, _) in quads.OrderByDescending( q => q.Key.Count ).ThenByDescending( q => q.Value ).ThenBy( q => q.Key.Packed ) )
 			{
-				for ( ; layer < 256; layer = (layer | 63) + 1 )
-					if ( _used[layer >> 6] >> (layer & 63) is var rest and not 0 )
-						return layer + System.Numerics.BitOperations.TrailingZeroCount( rest );
-				return 256;
+				// One that has them all already, else the one that needs the fewest more
+				var best = -1;
+				var larger = set;
+				for ( var i = 0; i < joined.Count; i++ )
+					if ( joined[i].TryJoin( set, out var both ) && (best < 0 || both.Count - joined[i].Count < larger.Count - joined[best].Count) )
+						(best, larger) = (i, both);
+				if ( best < 0 )
+					joined.Add( set );
+				else
+					joined[best] = larger;
 			}
-
-			/// <summary>The two layers with the largest shares; the same one twice when there's only one.</summary>
-			public (int First, int Second) Largest()
-			{
-				int first = 0, second = -1;
-				for ( var i = Next( 1 ); i < 256; i = Next( i + 1 ) )
-					if ( _total[i] > _total[first] ) (first, second) = (i, first);
-					else if ( second < 0 || _total[i] > _total[second] ) second = i;
-				return (first, second < 0 || _total[second] <= 0 ? first : second);
-			}
+			return quads.Keys.ToDictionary( s => s, s => joined.Find( j => j.TryJoin( s, out var both ) && both == j ) );
 		}
 
 		public TerrainPart Build( int x0, int y0 )
 		{
 			var part = new TerrainPart();
-			var shares = new LayerShares();
+			var drawn = new List<(int X, int Y, int Step, GroundSet Grounds)>();
 			for ( var y = y0; y < Math.Min( y0 + TerrainChunk, _blocks * TerrainBlock ); y += TerrainBlock )
 				for ( var x = x0; x < Math.Min( x0 + TerrainChunk, _blocks * TerrainBlock ); x += TerrainBlock )
 				{
-					AddBlock( part, x, y, _solidStep, null );
-					AddBlock( part, x, y, _drawnStep, shares );
+					AddSolid( part, x, y );
+					FindDrawn( drawn, x, y );
 				}
+			var count = new Dictionary<GroundSet, int>();
+			foreach ( var quad in drawn )
+				count[quad.Grounds] = count.GetValueOrDefault( quad.Grounds ) + 1;
+			var joined = Join( count );
+			foreach ( var quad in drawn )
+				AddDrawn( part, quad.X, quad.Y, quad.Step, joined[quad.Grounds] );
 			// Done here rather than when it's placed, which is one part at a time on the loading thread.
 			foreach ( var mesh in part.Drawn.Values )
 				mesh.Bounds = BBox.FromPoints( mesh.Vertices.Select( v => v.Position ) );
 			return part;
 		}
 
-		/// <param name="shares">Null for what's solid, else it's drawn and this is room to work out its layers in.</param>
-		void AddBlock( TerrainPart part, int x0, int y0, byte[] steps, LayerShares shares )
+		void AddSolid( TerrainPart part, int x0, int y0 )
 		{
-			int step = steps[y0 / TerrainBlock * _blocks + x0 / TerrainBlock];
+			int step = _solidStep[y0 / TerrainBlock * _blocks + x0 / TerrainBlock];
 			if ( step == 0 )
 				return;
 			Span<(int X, int Y)> corners = stackalloc (int, int)[4];
@@ -169,38 +191,57 @@ partial class MapLoader
 			for ( var y = y0; y < y0 + TerrainBlock; y += step )
 				for ( var x = x0; x < x0 + TerrainBlock; x += step )
 				{
-					corners[0] = (x, y);
-					corners[1] = (x + step, y);
-					corners[2] = (x + step, y + step);
-					corners[3] = (x, y + step);
-					var whole = true;
-					for ( var i = 0; i < 4 && whole; i++ )
-					{
-						heights[i] = Height( corners[i].X, corners[i].Y, steps );
-						whole = !float.IsNaN( heights[i] );
-					}
-					if ( !whole )
+					if ( !GetQuad( x, y, step, _solidStep, corners, heights ) )
 						continue;
-
 					// The quads around a corner share its vertex
-					if ( shares is null )
-					{
-						for ( var i = 0; i < 4; i++ )
-							if ( (index[i] = part.Solid.Find( corners[i] )) < 0 )
-								index[i] = part.Solid.Add( corners[i], Position( corners[i], heights[i] ) );
-						part.Solid.AddQuad( index );
-						continue;
-					}
-					if ( !PickLayers( corners, step, shares, out var a, out var b ) )
-						continue;
-					if ( !part.Drawn.TryGetValue( (a, b), out var mesh ) )
-						part.Drawn[(a, b)] = mesh = new TerrainMesh<TerrainVertex>();
 					for ( var i = 0; i < 4; i++ )
-						if ( (index[i] = mesh.Find( corners[i] )) < 0 )
-							index[i] = mesh.Add( corners[i], Dress( Position( corners[i], heights[i] ), corners[i],
-								a == b ? 0 : shares.Of( i, b ) / MathF.Max( shares.Of( i, a ) + shares.Of( i, b ), 1e-6f ) ) );
-					mesh.AddQuad( index );
+						if ( (index[i] = part.Solid.Find( corners[i] )) < 0 )
+							index[i] = part.Solid.Add( corners[i], Position( corners[i], heights[i] ) );
+					part.Solid.AddQuad( index );
 				}
+		}
+
+		/// <summary>Lists a block's drawn quads and their grounds.</summary>
+		void FindDrawn( List<(int X, int Y, int Step, GroundSet Grounds)> quads, int x0, int y0 )
+		{
+			int step = _drawnStep[y0 / TerrainBlock * _blocks + x0 / TerrainBlock];
+			if ( step == 0 )
+				return;
+			for ( var y = y0; y < y0 + TerrainBlock; y += step )
+				for ( var x = x0; x < x0 + TerrainBlock; x += step )
+				{
+					var grounds = _layers is null ? GroundSet.Empty : FindGrounds( x, y, step, out _ );
+					if ( _layers is null || grounds != GroundSet.Empty )
+						quads.Add( (x, y, step, grounds) );
+				}
+		}
+
+		void AddDrawn( TerrainPart part, int x, int y, int step, GroundSet grounds )
+		{
+			Span<(int X, int Y)> corners = stackalloc (int, int)[4];
+			Span<float> heights = stackalloc float[4];
+			Span<int> index = stackalloc int[4];
+			if ( !GetQuad( x, y, step, _drawnStep, corners, heights ) )
+				return;
+			if ( !part.Drawn.TryGetValue( grounds, out var mesh ) )
+				part.Drawn[grounds] = mesh = new TerrainMesh<TerrainVertex>();
+			for ( var i = 0; i < 4; i++ )
+				if ( (index[i] = mesh.Find( corners[i] )) < 0 )
+					index[i] = mesh.Add( corners[i], Dress( Position( corners[i], heights[i] ), corners[i] ) );
+			mesh.AddQuad( index );
+		}
+
+		/// <summary>A quad's corners, counter-clockwise seen from above, and their heights. False when there's a hole in it.</summary>
+		bool GetQuad( int x, int y, int step, byte[] steps, Span<(int X, int Y)> corners, Span<float> heights )
+		{
+			corners[0] = (x, y);
+			corners[1] = (x + step, y);
+			corners[2] = (x + step, y + step);
+			corners[3] = (x, y + step);
+			for ( var i = 0; i < 4; i++ )
+				if ( float.IsNaN( heights[i] = Height( corners[i].X, corners[i].Y, steps ) ) )
+					return false;
+			return true;
 		}
 
 		Vector3 Position( (int X, int Y) corner, float height ) =>
@@ -222,39 +263,7 @@ partial class MapLoader
 			return from + (to - from) * along / step;
 		}
 
-		/// <summary>
-		/// The two layers a quad shows most of, in number order, with each corner's share of every layer in
-		/// <paramref name="shares"/>. False when it isn't drawn. The game's own weights are in a texture whose
-		/// order isn't known, so a corner takes its share from the cells around it.
-		/// </summary>
-		bool PickLayers( ReadOnlySpan<(int X, int Y)> corners, int step, LayerShares shares, out byte a, out byte b )
-		{
-			a = b = 0;
-			if ( _layers is null )
-				return true;
-			Span<byte> layers = stackalloc byte[TerrainLayers.MaxPerCell];
-			var drawn = false;
-			for ( var y = corners[0].Y; y < corners[0].Y + step && !drawn; y++ )
-				for ( var x = corners[0].X; x < corners[0].X + step && !drawn; x++ )
-					drawn = _layers.Read( x, y, layers ) > 0;
-			if ( !drawn )
-				return false;
-
-			shares.Clear();
-			for ( var i = 0; i < 4; i++ )
-				for ( var cell = 0; cell < 4; cell++ )
-				{
-					var count = _layers.Read( corners[i].X - (cell & 1), corners[i].Y - (cell >> 1), layers );
-					for ( var k = 0; k < count; k++ )
-						shares.Add( i, layers[k], 1f / count );
-				}
-			var (first, second) = shares.Largest();
-			(a, b) = ((byte)Math.Min( first, second ), (byte)Math.Max( first, second ));
-			return true;
-		}
-
-		/// <summary>A drawn vertex. The second layer's share goes in its alpha, as Apex's blended meshes have it.</summary>
-		TerrainVertex Dress( Vector3 position, (int X, int Y) at, float second )
+		TerrainVertex Dress( Vector3 position, (int X, int Y) at )
 		{
 			float Near( int x, int y, float fallback ) => x < 0 || y < 0 || x > _terrain.Size || y > _terrain.Size || float.IsNaN( At( x, y ) ) ? fallback : At( x, y );
 			var z = position.z;
@@ -265,10 +274,8 @@ partial class MapLoader
 				Position = position,
 				Normal = normal,
 				Tangent = new Vector4( (Vector3.Forward - normal * normal.x).Normal, -1 ),
-				// The layers' materials take the world position; this is the same for one that would rather have a UV.
-				TexCoord0 = new Vector2( position.x / 256, -position.y / 256 ),
-				// The second layer's share
-				Color = new Color32( 255, 255, 255, (byte)MathF.Round( Math.Clamp( second, 0, 1 ) * 255 ) ),
+				// Where the game samples every layer
+				TexCoord0 = new Vector2( position.x, -position.y ) / TerrainMaterials.TileUnits,
 			};
 		}
 	}

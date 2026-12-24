@@ -6,7 +6,7 @@ namespace ApexMount;
 
 /// <summary>
 /// The terrain of the maps that have one (<see cref="MapAsset.ReadTerrain"/>), as a model per square of cells: detailed where
-/// the ground is uneven or changes from one layer to another, coarse where it's plain.
+/// the ground is uneven, coarse where it's flat. What covers it is up to its materials (<see cref="TerrainMaterials"/>).
 /// </summary>
 partial class MapLoader
 {
@@ -16,13 +16,15 @@ partial class MapLoader
 	/// <summary>How far (in units) simplified ground may be from the real one.</summary>
 	const float TerrainTolerance = 5f;
 
-	/// <summary>The step (in cells) that ground where layers meet is drawn at, so they blend smoothly.</summary>
-	const int TerrainBlendStep = 2;
+	/// <summary>
+	/// The coarsest step (in cells) where the drawn ground ends, or more grounds meet than one material shows.
+	/// </summary>
+	const int TerrainFineStep = 2;
 
-	/// <summary>One model's worth of terrain: what's drawn, by its pair of layers, and what's solid.</summary>
+	/// <summary>One model's worth of terrain: what's drawn, by its grounds, and what's solid.</summary>
 	sealed class TerrainPart
 	{
-		public readonly Dictionary<(byte A, byte B), TerrainMesh<TerrainVertex>> Drawn = [];
+		public readonly Dictionary<GroundSet, TerrainMesh<TerrainVertex>> Drawn = [];
 		public readonly TerrainMesh<Vector3> Solid = new();
 	}
 
@@ -66,32 +68,47 @@ partial class MapLoader
 		if ( bsp.ReadTerrain( ( from, to, body ) => Sandbox.Utility.Parallel.For( from, to, body ) ) is not { } terrain )
 			return;
 		var pak = Host.GetPak( PakName );
-		var ground = new TerrainGround( terrain, ReadTerrainLayers( pak ) );
+		var cover = ReadTerrainCover( pak );
+		var layers = cover is null ? null : ReadTerrainLayers( cover );
+		var ground = new TerrainGround( terrain, layers );
 		var side = (terrain.Size + TerrainChunk - 1) / TerrainChunk;
 		var parts = new TerrainPart[side * side];
 		Sandbox.Utility.Parallel.For( 0, parts.Length, i => parts[i] = ground.Build( i % side * TerrainChunk, i / side * TerrainChunk ) );
 
-		var materials = new TerrainMaterials( Host, pak, $"apex/maps/{MapName}/terrain" );
+		var materials = new TerrainMaterials( Host, pak, $"apex/maps/{MapName}/terrain", cover, layers );
 		var parent = new GameObject( true, "terrain" ) { Parent = world, IsStatic = true };
 		parent.Tags.Add( "world" );
 		for ( var i = 0; i < parts.Length; i++ )
 			PlaceTerrain( $"terrain_{i % side}_{i / side}", parts[i], materials, parent );
 	}
 
-	/// <summary>Which layers are where, or null when the pak doesn't say.</summary>
-	TerrainLayers ReadTerrainLayers( RPak pak )
+	/// <summary>What the terrain is covered with, or null (and plain) when the pak doesn't say.</summary>
+	TerrainCover ReadTerrainCover( RPak pak )
 	{
-		var type = RPak.FourCC( "txtr" );
-		foreach ( var asset in pak.Assets )
+		try
 		{
-			if ( asset.Type != type || !TextureAsset.CanRead( asset ) || TextureAsset.Read( pak, asset ).UsageType != TerrainLayers.UsageType )
-				continue;
-			var source = TextureSource.Open( Host, pak, asset );
-			var texels = new byte[source.Width * source.Height * 16];
-			source.ReadMip( 0, texels );
-			return new TerrainLayers( texels, source.Width );
+			if ( TerrainCover.Read( pak ) is { } cover )
+				return cover;
+			Log.Warning( $"{MapName}: nothing says what covers the terrain." );
+		}
+		catch ( Exception e ) when ( e.IsUnreadable() )
+		{
+			Log.Warning( $"{MapName}: can't read what covers the terrain: {e.Message}" );
 		}
 		return null;
+	}
+
+	/// <summary>Which layers are where, or null when that can't be read.</summary>
+	TerrainLayers ReadTerrainLayers( TerrainCover cover )
+	{
+		if ( !Host.TryFindAsset( cover.CellsGuid, out var pakName, out var asset ) )
+			return null;
+		var source = TextureSource.Open( Host, Host.GetPak( pakName ), asset );
+		if ( source.Format != (int)TextureFormat.R32G32B32A32_UINT || source.Width != source.Height )
+			return null;
+		var texels = new byte[source.Width * source.Height * 16];
+		source.ReadMip( 0, texels );
+		return new TerrainLayers( texels, source.Width );
 	}
 
 	void PlaceTerrain( string name, TerrainPart part, TerrainMaterials materials, GameObject parent )
@@ -101,14 +118,16 @@ partial class MapLoader
 			return;
 		var builder = Model.Builder.WithName( $"apex/maps/{MapName}/{name}.vmdl" );
 		var used = new List<Material>();
-		foreach ( var ((a, b), drawn) in part.Drawn )
+		foreach ( var (grounds, drawn) in part.Drawn )
 		{
-			var material = materials.Get( a, b );
+			var material = materials.Get( grounds );
 			used.Add( material );
 			var mesh = new Mesh( material );
 			mesh.CreateVertexBuffer( drawn.Vertices.Count, CollectionsMarshal.AsSpan( drawn.Vertices ) );
 			mesh.CreateIndexBuffer( drawn.Indices.Count, CollectionsMarshal.AsSpan( drawn.Indices ) );
 			mesh.Bounds = drawn.Bounds;
+			// How large a repeat of the textures is: they're streamed by how large it looks.
+			mesh.UvDensity = TerrainMaterials.TileUnits;
 			builder.AddMesh( mesh );
 		}
 		if ( solid )

@@ -143,23 +143,18 @@ public sealed partial class MapAsset
 /// Which ground is where on a map's terrain: an RGBA32UI texture (usage 46) of the map's pak, a texel for every 4 by 4 cells. A
 /// texel lists up to five layers, and has 5 bits per cell for which of those are in it: 30 bits of cells in each of its first two
 /// u32s and 20 in the third, whose top byte is the fifth layer; the last u32 is the first four. 255 is no layer. A layer is one of
-/// the pak's "llyr" assets, in the pak's order. A cell with no layer isn't drawn (a city's streets lie over it), but is still solid.
+/// the terrain's grounds (<see cref="TerrainCover"/>). A cell with no layer isn't drawn (a city's streets lie over it), but is
+/// still solid.
+/// <para>A cell has at most three layers, in rising order. How much of each is in the weights texture: red is the first's, green
+/// the second's, and the third has the rest. They're the cell's centre's, and blend from one to the next.</para>
 /// </summary>
 public sealed class TerrainLayers( byte[] texels, int size )
 {
-	/// <summary>The most layers one cell has.</summary>
+	/// <summary>The most layers a cell can list.</summary>
 	public const int MaxPerCell = 5;
 
-	/// <summary>The usage byte of the texture.</summary>
-	public const int UsageType = 46;
-
-	/// <summary>The names of a pak's layers, by number: what their ground is, e.g. "world/dirt/icelandic_dirt_01_wld".</summary>
-	public static string[] ReadNames( RPak pak )
-	{
-		var type = RPak.FourCC( "llyr" );
-		return Array.ConvertAll( Array.FindAll( pak.Assets, a => a.Type == type ),
-			a => pak.ReadString( pak.ReadPointer( a.Header, 8 ), 512 )?.Replace( '\\', '/' ).ToLowerInvariant() ?? "" );
-	}
+	/// <summary>Cells along each side.</summary>
+	public int Cells => size * 4;
 
 	/// <summary>Writes the layers of a cell to <paramref name="layers"/> and returns how many it has.</summary>
 	public int Read( int x, int y, Span<byte> layers )
@@ -176,5 +171,23 @@ public sealed class TerrainLayers( byte[] texels, int size )
 				layers[count++] = i < 4 ? texel[12 + i] : texel[11];
 		}
 		return count;
+	}
+
+	/// <summary>The side of <see cref="ToRgba8"/>.</summary>
+	public int Rgba8Size => size * 2;
+
+	/// <summary>The same bytes as an RGBA8 texture, whose texels are the u32s: a texel's four are two by two.</summary>
+	public byte[] ToRgba8()
+	{
+		var rgba = new byte[texels.Length];
+		for ( var y = 0; y < size; y++ )
+			for ( var x = 0; x < size; x++ )
+			{
+				var texel = texels.AsSpan( (y * size + x) * 16, 16 );
+				var at = (y * 2 * Rgba8Size + x * 2) * 4;
+				texel[..8].CopyTo( rgba.AsSpan( at ) );
+				texel[8..].CopyTo( rgba.AsSpan( at + Rgba8Size * 4 ) );
+			}
+		return rgba;
 	}
 }

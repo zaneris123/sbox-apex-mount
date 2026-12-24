@@ -3,106 +3,208 @@ using ApexMount.Formats;
 
 namespace ApexMount;
 
+/// <summary>Up to four grounds of a terrain in rising order, a byte each from the lowest; 255 is none.</summary>
+internal readonly record struct GroundSet( uint Packed )
+{
+	public const int Most = 4;
+	public const byte None = 255;
+	public static readonly GroundSet Empty = new( uint.MaxValue );
+
+	public byte this[int index] => (byte)(Packed >> index * 8);
+
+	public int Count => Most - System.Numerics.BitOperations.LeadingZeroCount( ~Packed ) / 8;
+
+	/// <summary>The grounds of both, or false when they're more than four.</summary>
+	public bool TryJoin( GroundSet other, out GroundSet joined )
+	{
+		joined = Empty;
+		int a = 0, b = 0, count = 0;
+		while ( true )
+		{
+			byte first = a < Most ? this[a] : None, second = b < Most ? other[b] : None;
+			var next = Math.Min( first, second );
+			if ( next == None )
+				return true;
+			if ( count == Most )
+				return false;
+			joined = joined.With( count++, next );
+			if ( first == next ) a++;
+			if ( second == next ) b++;
+		}
+	}
+
+	/// <summary>This with another ground at an index; the caller keeps the order.</summary>
+	public GroundSet With( int index, byte ground ) => new( Packed & ~(0xFFu << index * 8) | (uint)ground << index * 8 );
+}
+
 /// <summary>
-/// The materials of a map's terrain, one for each pair of layers that meet. A layer's own textures are in a format that isn't
-/// known yet, but the map's ordinary materials use nearly all of the same grounds, so a layer takes its look from the one named
-/// closest to it: the same name, one that lays it over something ("_b2t") or blends it with something ("_bm"), else a variant.
+/// The materials of a map's terrain, one for each set of grounds that a piece of it has. They share the grounds' own textures
+/// (<see cref="TerrainLayerAsset"/>), which stream like any other, and the textures that say where and how much of each there
+/// is; apex_terrain.shader mixes them.
 /// </summary>
 internal sealed class TerrainMaterials
 {
-	/// <summary>Endings that make a variant of a ground rather than another ground.</summary>
-	static readonly string[] VariantEndings = ["_wld", "_dn", "_decal", "_landscape", "_yellow"];
+	const string ShaderPath = "shaders/apex/apex_terrain.shader";
+
+	/// <summary>World units that a layer's textures cover: 8 texels a unit.</summary>
+	public const float TileUnits = 256;
+
+	static readonly string[] TextureNames = ["Color", "Gloss", "Height"];
 
 	readonly GameMount _mount;
+	readonly RPak _pak;
 	readonly string _path;
-	readonly string[] _layers;
-	readonly (ulong Guid, string Name)[] _candidates;
-	readonly Dictionary<int, MaterialLayer> _looks = [];
-	readonly Dictionary<(byte A, byte B), Material> _materials = [];
+	readonly TerrainCover _cover;
+	readonly Vector4 _cells;
+	readonly Texture _layers, _weights, _colors;
+	readonly TerrainLayerAsset[] _assets;
+	readonly Dictionary<ulong, Texture[]> _textures = [];
+	readonly Dictionary<GroundSet, Material> _materials = [];
 
-	public TerrainMaterials( GameMount mount, RPak pak, string path )
+	/// <summary>Call on the loading thread.</summary>
+	public TerrainMaterials( GameMount mount, RPak pak, string path, TerrainCover cover, TerrainLayers layers )
 	{
 		_mount = mount;
+		_pak = pak;
 		_path = path;
-		_layers = TerrainLayers.ReadNames( pak );
-		_candidates = MaterialCatalog.Read( pak, ( count, body ) => Sandbox.Utility.Parallel.For( 0, count, body ) ).Materials
-			.Where( m => m.Name is not null && m.Name.StartsWith( "world/", StringComparison.OrdinalIgnoreCase ) && !m.Name.EndsWith( "_colpass", StringComparison.OrdinalIgnoreCase ) )
-			.Select( m => (m.Guid, m.Name[(m.Name.LastIndexOf( '/' ) + 1)..].ToLowerInvariant()) )
-			.OrderBy( m => m.Item2.Length ).ThenBy( m => m.Item2, StringComparer.Ordinal ).ThenBy( m => m.Guid ).ToArray();
+		_cover = cover;
+		if ( cover is null || layers is null )
+			return;
+		_cells = new Vector4( cover.Corner.X, cover.Corner.Y, layers.Cells / cover.Size.X, layers.Cells / cover.Size.Y );
+		_assets = Array.ConvertAll( cover.Grounds, g => ReadLayer( g.LayerGuid ) );
+		_weights = mount.GetTexture( cover.WeightsGuid );
+		_layers = Texture.Create( layers.Rgba8Size, layers.Rgba8Size ).WithName( $"{path}/cells.vtex" ).WithData( layers.ToRgba8() ).Finish();
+		var colors = new byte[cover.Grounds.Length * 256 * 4];
+		for ( var i = 0; i < cover.Grounds.Length; i++ )
+			WriteColors( cover.Grounds[i], _assets[i], colors.AsSpan( i * 256 * 4, 256 * 4 ) );
+		_colors = Texture.Create( 256, cover.Grounds.Length ).WithName( $"{path}/colors.vtex" ).WithData( colors ).Finish();
 	}
 
-	/// <summary>The material that blends from one layer to another by vertex alpha. Call on the loading thread.</summary>
-	public Material Get( byte a, byte b )
+	TerrainLayerAsset ReadLayer( ulong guid )
 	{
-		if ( _materials.TryGetValue( (a, b), out var material ) )
-			return material;
-		var first = Look( a );
-		var source = first is null ? null : new MaterialSource.Adapter( $"terrain {a} {b}", [], first.AlbedoGuid, first.NormalGuid, first.GlossGuid, true, first.SpecularGuid, first.AmbientOcclusionGuid )
-		{
-			AlbedoTint = first.AlbedoTint,
-			UvTransform = first.Uv,
-			Detail = first.Detail,
-			SecondLayer = a == b ? null : Look( b ),
-		};
-		if ( source is null )
-			return _materials[(a, b)] = Material.Load( MapLoader.FallbackMaterial );
-		material = MaterialLoader.Create( _mount, source, $"{_path}/{a}_{b}.vmat" );
-		// The engine lights a whole model from the one probe volume nearest it, which would make each piece of terrain a square
-		// of its own colour. The scene's ambient light is even.
-		MaterialLoader.SetProbeLit( material, false );
-		return _materials[(a, b)] = material;
-	}
-
-	/// <summary>A layer's textures; those of the first layer that has any when it has none of its own.</summary>
-	MaterialLayer Look( int layer )
-	{
-		if ( _looks.TryGetValue( layer, out var look ) )
-			return look;
-		look = layer < _layers.Length ? Find( _layers[layer][(_layers[layer].LastIndexOf( '/' ) + 1)..] ) : null;
-		if ( look is null )
-			Log.Info( $"{_path}: no material shows terrain layer {layer} ({(layer < _layers.Length ? _layers[layer] : "unnamed")}); using another ground." );
-		_looks[layer] = look;
-		for ( var i = 0; look is null && i < _layers.Length; i++ )
-			look = i == layer ? null : Look( i );
-		return _looks[layer] = look;
-	}
-
-	MaterialLayer Find( string name )
-	{
-		for ( var variant = name; ; )
-		{
-			foreach ( var (guid, candidate) in _candidates )
-				if ( (candidate == variant || candidate.StartsWith( variant + "_" )) && Read( guid, false ) is { } first )
-					return first;
-			foreach ( var (guid, candidate) in _candidates )
-				if ( candidate.Contains( "_" + variant + "_" ) && Read( guid, true ) is { } second )
-					return second;
-			// "icelandic_moss_01_yellow_wld" is "icelandic_moss_01_yellow", then "icelandic_moss_01"
-			if ( Array.Find( VariantEndings, variant.EndsWith ) is not { } ending )
-				return null;
-			variant = variant[..^ending.Length];
-		}
-	}
-
-	/// <summary>One of a material's layers, or null when it hasn't got it or can't be read.</summary>
-	MaterialLayer Read( ulong guid, bool second )
-	{
-		if ( !_mount.TryFindAsset( guid, out var pakName, out var asset ) )
-			return null;
+		var asset = Array.Find( _pak.Assets, a => a.Guid == guid && a.Type == RPak.FourCC( "llyr" ) );
 		try
 		{
-			var source = MaterialSource.Open( _mount, _mount.GetPak( pakName ), asset );
-			if ( second )
-				return source.SecondLayer is { IsClear: false, AlbedoGuid: not 0 } layer ? Plain( layer ) : null;
-			return source.AlbedoGuid == 0 ? null : Plain( new MaterialLayer( source.AlbedoGuid, source.NormalGuid, source.RoughnessOrGlossGuid, source.SpecularGuid, source.AmbientOcclusionGuid,
-				0, LayerBlendMode.VertexAlpha, (1, 1, 0), 0, source.AlbedoTint, source.UvTransform, TextureUvMapping.Identity, Detail: source.Detail ) );
+			if ( asset.HeaderSize != 0 )
+				return new TerrainLayerAsset( _pak, asset );
+			Log.Warning( $"{_path}: the pak has no layer {guid:X16}; its ground is plain." );
 		}
 		catch ( Exception e ) when ( e.IsUnreadable() )
 		{
-			return null;
+			Log.Warning( $"{_path}: {e.Message}; its ground is plain." );
+		}
+		return null;
+	}
+
+	/// <summary>
+	/// The albedo a ground has for each value of its layer's texture, by the game's formula: spread back to the layer's own
+	/// distribution, coloured by its detail, tinted. Stored as its square root, which keeps dark grounds from banding.
+	/// </summary>
+	internal static void WriteColors( TerrainGroundUse ground, TerrainLayerAsset layer, Span<byte> row )
+	{
+		var detail = ground.HasDetail && layer is not null ? layer.Detail : (R: 0.5f, G: 0.5f, B: 0.5f);
+		ReadOnlySpan<float> details = [detail.R, detail.G, detail.B], tints = [ground.Tint.R, ground.Tint.G, ground.Tint.B];
+		var multiplies = details[0] < 0.5f || details[1] < 0.5f || details[2] < 0.5f;
+		for ( var i = 0; i < 256; i++ )
+		{
+			for ( var c = 0; c < 3; c++ )
+			{
+				var albedo = (layer?.Gaussian is { } gaussian ? gaussian[i * 4 + c] : i) / 255f;
+				if ( ground.IsOverlay )
+				{
+					var root = MathF.Sqrt( albedo );
+					root = multiplies ? root * details[c] * 2 : 1 - 2 * (1 - details[c]) * (1 - root);
+					albedo = root * root;
+				}
+				else
+					albedo *= details[c] * 2;
+				row[i * 4 + c] = (byte)MathF.Round( MathF.Sqrt( Math.Clamp( albedo * tints[c], 0, 1 ) ) * 255 );
+			}
+			row[i * 4 + 3] = 255;
 		}
 	}
 
-	/// <summary>A layer blended by vertex alpha alone.</summary>
-	static MaterialLayer Plain( MaterialLayer layer ) => layer with { BlendMaskGuid = 0, Mode = LayerBlendMode.VertexAlpha, Ramp = 0, BlendUv = TextureUvMapping.Identity };
+	/// <summary>The material that shows these grounds. Call on the loading thread.</summary>
+	public Material Get( GroundSet grounds )
+	{
+		if ( _materials.TryGetValue( grounds, out var material ) )
+			return material;
+		if ( _colors is null || _weights is null )
+			return _materials[grounds] = Material.Load( MapLoader.FallbackMaterial );
+
+		var name = $"{_path}/{grounds.Packed:x8}.vmat";
+		// The shader name only resolves once the shader is loaded; the Shader overload loads it.
+		material = Material.Create( name, ShaderPath, false ) ?? Material.Create( name, Shader.Load( ShaderPath ), false );
+		if ( material is null || !material.IsValid )
+			throw new InvalidOperationException( $"{name}: could not create a material with {ShaderPath}." );
+		material.Set( "g_tLayerColors", _colors );
+		material.Set( "g_tCellLayers", _layers );
+		material.Set( "g_tCellWeights", _weights );
+		material.Set( "g_vR2TerrainCells", _cells );
+		Vector4 layers = new( GroundSet.None ), ramps = default, midpoints = default;
+		for ( var i = 0; i < GroundSet.Most; i++ )
+		{
+			// A slot that's never sampled still needs a texture
+			var used = grounds[i] < _cover.Grounds.Length ? i : 0;
+			var textures = grounds[used] < _cover.Grounds.Length ? Textures( grounds[used] ) : [Texture.White, Texture.White, Texture.White];
+			for ( var t = 0; t < TextureNames.Length; t++ )
+				material.Set( $"g_t{TextureNames[t]}{i}", textures[t] );
+			if ( used != i )
+				continue;
+			layers[i] = grounds[i];
+			ramps[i] = _cover.Grounds[grounds[i]].Ramp;
+			midpoints[i] = _cover.Grounds[grounds[i]].Midpoint;
+		}
+		material.Set( "g_vR2TerrainLayers", layers );
+		material.Set( "g_vR2TerrainRamp", ramps );
+		material.Set( "g_vR2TerrainMidpoint", midpoints );
+		// The engine would light a whole model from the one probe volume nearest it, which would make each piece of terrain a
+		// square of its own colour. The scene's ambient light is even.
+		MaterialLoader.SetProbeLit( material, false );
+		return _materials[grounds] = material;
+	}
+
+	Texture[] Textures( byte ground )
+	{
+		var guid = _cover.Grounds[ground].LayerGuid;
+		if ( _textures.TryGetValue( guid, out var textures ) )
+			return textures;
+		if ( _assets[ground] is not { } layer || layer.StarPakIndex >= _pak.StarPaks.Length || _mount.GetStarPak( _pak.StarPaks[layer.StarPakIndex] ) is null )
+			return _textures[guid] = [Plain, Plain, Plain];
+		textures = new Texture[TextureNames.Length];
+		for ( var t = 0; t < textures.Length; t++ )
+			textures[t] = TextureLoader.Create( new LayerTexture( _mount, _pak.StarPaks[layer.StarPakIndex], layer, t ), $"{_path}/{guid:x16}_{TextureNames[t].ToLowerInvariant()}.vtex" );
+		return _textures[guid] = textures;
+	}
+
+	Texture _plain;
+
+	/// <summary>Stands in for a layer that can't be read: a dull, flat ground.</summary>
+	Texture Plain => _plain ??= Texture.Create( 1, 1 ).WithData( new byte[] { 40, 40, 40, 128 } ).Finish();
+
+	/// <summary>One of a layer's textures, read from the starpak as the engine asks for its mips.</summary>
+	sealed class LayerTexture( GameMount mount, string starPakPath, TerrainLayerAsset layer, int texture ) : ITextureSource
+	{
+		public int Width => TerrainLayerAsset.Size;
+		public int Height => TerrainLayerAsset.Size;
+		public int Format => (int)TextureFormat.BC7_UNORM;
+		public int StreamedMipCount => 0;
+		public int MipCount => TerrainLayerAsset.MipCount;
+
+		public void ReadMip( int mip, Span<byte> destination )
+		{
+			// Null once the mount is gone: tells the engine to stop asking.
+			var starPak = mount.GetStarPak( starPakPath ) ?? throw new ObjectDisposedException( starPakPath );
+			try
+			{
+				layer.ReadMip( starPak, texture, mip, destination );
+			}
+			catch ( Exception e ) when ( e is NotSupportedException or InvalidDataException )
+			{
+				// Damaged data stays damaged, so it's left blank rather than read again and again.
+				destination.Clear();
+				Log.Warning( $"{layer.Name}: mip {mip} could not be decoded: {e.Message}" );
+			}
+		}
+	}
 }
