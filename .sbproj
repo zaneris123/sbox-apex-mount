@@ -18,6 +18,9 @@
     "EnableMcpCommunication": true
   },
   "Metadata": {
+    "Compiler": {
+      "ReleaseMode": "Release"
+    },
     "ParentPackage": "facepunch.sandbox",
     "StartupScene": "scenes/sandbox.scene"
   }
