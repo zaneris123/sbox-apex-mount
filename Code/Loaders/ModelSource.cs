@@ -42,6 +42,9 @@ public interface IModelSource
 
 	/// <summary>The model's hitbox sets, the default one first. Null or empty when it has none.</summary>
 	IReadOnlyList<ModelHitboxSet> HitboxSets { get; }
+
+	/// <summary>The named spots on the model's bones. Null or empty when it has none.</summary>
+	IReadOnlyList<ModelAttachment> Attachments { get; }
 }
 
 /// <summary>
@@ -133,7 +136,7 @@ internal static class ModelSource
 		IReadOnlyList<ModelAnimationData> animations;
 		using ( LoadStats.Measure( "model animations" ) ) animations = ModelAnimations.Read( mount, pak, m );
 
-		return new Adapter( m.Name, bones, m.BodyParts.Select( p => p.Name ).ToArray(), meshes, materials, switches, animations, skins, ReadCollision( m ), ReadHitboxes( m ) );
+		return new Adapter( m.Name, bones, m.BodyParts.Select( p => p.Name ).ToArray(), meshes, materials, switches, animations, skins, ReadCollision( m ), ReadHitboxes( m ), ReadAttachments( m ) );
 	}
 
 	/// <summary>The materials of a model, all its skins', without reading the rest of it.</summary>
@@ -163,6 +166,20 @@ internal static class ModelSource
 		catch ( InvalidDataException e )
 		{
 			Log.Warning( $"{m.Name}: no hitboxes: {e.Message}" );
+			return null;
+		}
+	}
+
+	/// <summary>The model's attachments; without them when they can't be read, as for the collision.</summary>
+	static ModelAttachment[] ReadAttachments( ModelAsset m )
+	{
+		try
+		{
+			return ModelAttachment.Read( m );
+		}
+		catch ( InvalidDataException e )
+		{
+			Log.Warning( $"{m.Name}: no attachments: {e.Message}" );
 			return null;
 		}
 	}
@@ -312,5 +329,6 @@ internal static class ModelSource
 	public sealed record Adapter( string Name, IReadOnlyList<ModelBone> Bones, IReadOnlyList<string> BodyParts,
 		IReadOnlyList<ModelMeshData> Meshes, IReadOnlyList<ulong> MaterialGuids, IReadOnlyList<float> LodSwitchPoints,
 		IReadOnlyList<ModelAnimationData> Animations = null, IReadOnlyList<ModelSkin> Skins = null,
-		ModelCollision Collision = null, IReadOnlyList<ModelHitboxSet> HitboxSets = null ) : IModelSource;
+		ModelCollision Collision = null, IReadOnlyList<ModelHitboxSet> HitboxSets = null,
+		IReadOnlyList<ModelAttachment> Attachments = null ) : IModelSource;
 }

@@ -71,6 +71,7 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 			builder.AddCollisionMesh( ModelSource.Vec3( collision.Positions ).AsSpan(), collision.Indices.AsSpan(), collision.Surfaces, getSurface );
 
 		AddHitboxes( builder, source, boneNames );
+		AddAttachments( builder, source, boneNames );
 		materials.AddGroups( builder );
 		builder.WithViewBounds( viewBounds );
 		return KeepMaterials( builder.Create(), materials.All );
@@ -169,6 +170,25 @@ internal sealed partial class ModelLoader( string pakName, ulong guid ) : Resour
 				if ( box.Critical )
 					hitbox.AddTag( "crit" );
 			}
+		}
+	}
+
+	/// <summary>
+	/// The model's attachments, as the Source mount adds a studio model's (Model.Metadata.cs AddMetadata): relative to their
+	/// bone, turned to the matrix's x and z axes. One with no direction (all zero in the file) is turned as its bone is.
+	/// s&amp;box drops the attachments of a model with no meshes, like the holo sprays, which are only effects.
+	/// </summary>
+	static void AddAttachments( ModelBuilder builder, IModelSource source, string[] boneNames )
+	{
+		if ( source.Attachments is not { Count: > 0 } attachments )
+			return;
+		// The first of a repeated name keeps it, as that's the one the game finds.
+		var names = new UniqueNames( StringComparer.OrdinalIgnoreCase, 2 );
+		foreach ( var attachment in attachments )
+		{
+			var rotation = Vector3.Cross( attachment.Forward, attachment.Up ).LengthSquared >= 1e-12f
+				? Rotation.LookAt( attachment.Forward, attachment.Up ) : Rotation.Identity;
+			builder.AddAttachment( names.Take( attachment.Name ), attachment.Position, rotation, boneNames[attachment.Bone] );
 		}
 	}
 

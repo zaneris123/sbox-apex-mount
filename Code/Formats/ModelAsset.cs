@@ -42,7 +42,7 @@ namespace ApexMount.Formats;
 /// <item><term>+0x44</term><description>float3 hull min, +0x50 hull max, +0x5C view bbox min, +0x68 view bbox max</description></item>
 /// <item><term>+0x74</term><description>u16 bone count, +0x76 bone offset (0xC each), +0x78 bone data offset (0x10 each)</description></item>
 /// <item><term>+0x7A</term><description>u16 local sequence count, +0x7C offset</description></item>
-/// <item><term>+0x83</term><description>u8 attachment count, +0x84 u16 offset</description></item>
+/// <item><term>+0x83</term><description>u8 attachment count, +0x84 u16 offset (see <see cref="ModelAttachment"/>)</description></item>
 /// <item><term>+0x86</term><description>u16 node count, +0x88 node name offset, +0x8A node data offset</description></item>
 /// <item><term>+0x8C</term><description>u16 IK chain count, +0x8E offset</description></item>
 /// <item><term>+0x90</term><description>u16 texture (material) count, +0x92 offset of u64 material GUIDs</description></item>

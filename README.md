@@ -36,6 +36,8 @@ were tested, and there will be rough edges.
   anything: `pilot_light_wraith: wraith_run_*, wraith_idle_*`. Models it doesn't name keep all of theirs.
   Add the file to the project's packaged resource files too, or players who join won't have it.
   Hitboxes are Apex's own too, tagged `hitbox` and with their body part (`head`, `chest`, `left_leg` and so on).
+  So are attachments (`muzzle_flash`, `L_HAND`, sight centres): use `Model.GetAttachment`, or a renderer's to follow the
+  animation.
 - **Materials and textures**: Respawn's specular/gloss materials drawn with the mount's own shader, adapted from
   Facepunch's Titanfall 2 shader: the textures are bound as they are (albedo, normal, gloss, specular, AO, cavity,
   emissive, opacity) and specular/gloss becomes metal/roughness per pixel. Blending, alpha testing, two-sided
