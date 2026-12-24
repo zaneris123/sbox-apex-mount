@@ -41,8 +41,9 @@ were tested, and there will be rough edges.
   drawing and decal depth bias follow each material's own draw state. Textures are uploaded in their own block
   formats, with no CPU decoding.
 - **Maps** as scenes (`mount://apex/maps/<map>.scene`): world geometry split into cells, static props, and entities
-  placed as models with their classname, keyvalues and tags (for example `door`) but no behaviour. Doors, ziplines and
-  so on are game code, left to whoever uses the map. Map scenes keep s&box's generated navmesh but without its
+  placed as models with their classname, keyvalues and tags (for example `door`) but no behaviour. Trigger volumes
+  (lava, deadly pits, places without ziplines, ...) are trigger colliders with the same data and the tag `trigger`.
+  Doors, ziplines, damage and so on are game code, left to whoever uses the map. Map scenes keep s&box's generated navmesh but without its
   automatic jump and drop links: a battle royale map makes tens of thousands, which stall the editor. Turn the
   scene's navmesh GenerateLinks setting on to have them.
 - **Color grading**: the game's grading tables as materials (`mount://apex/materials/correction/<name>.vmat`) for a

@@ -122,6 +122,7 @@ partial class MapLoader
 		BuildSun( entities, world );
 		var modelled = BuildModelEntities( entities, world, models );
 		var points = BuildPointEntities( entities, world );
+		BuildTriggers( entities, world );
 		points.Enabled = true;
 		modelled.Enabled = true;
 		BuildSpawnPoints( entities, world );

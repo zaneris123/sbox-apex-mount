@@ -52,23 +52,29 @@ public sealed class ModelCollision
 			return null;
 
 		var reader = new Reader( data, start, data[MovementShapeField] );
-		try
-		{
-			reader.ReadNode( 0, 0 );
-		}
-		catch ( ArgumentException e )
-		{
-			// A span slice past the end.
-			throw new InvalidDataException( $"{model.Name}: the collision data points outside the model.", e );
-		}
+		reader.ReadTree( model.Name );
 		return reader.Indices.Count == 0 ? null
 			: new ModelCollision { Positions = reader.Positions.ToArray(), Indices = reader.Indices.ToArray() };
+	}
+
+	/// <summary>
+	/// The convex hulls of collision data on its own, as a map stores each trigger's shape: three floats per corner, relative to
+	/// the trigger's origin.
+	/// </summary>
+	public static List<float[]> ReadHulls( byte[] data )
+	{
+		var reader = new Reader( data, 0, 0xFF ) { Hulls = [] };
+		reader.ReadTree( "trigger" );
+		return reader.Hulls;
 	}
 
 	sealed class Reader
 	{
 		public readonly List<float> Positions = [];
 		public readonly List<int> Indices = [];
+
+		/// <summary>When set, hulls of any contents go here as corners, and nothing is made into triangles.</summary>
+		public List<float[]> Hulls { get; init; }
 
 		readonly byte[] _data;
 		readonly Dictionary<(float X, float Y, float Z), int> _vertices = [];
@@ -101,7 +107,21 @@ public sealed class ModelCollision
 		uint Mask( uint index ) => U32( _masks + (int)index * 4 );
 		Packing ReadPacking( int o, int vertices ) => new( vertices, F32( o ), F32( o + 4 ), F32( o + 8 ), F32( o + 12 ) * 65536f );
 
-		public void ReadNode( int index, int depth )
+		/// <summary>Reads everything from the root down.</summary>
+		public void ReadTree( string name )
+		{
+			try
+			{
+				ReadNode( 0, 0 );
+			}
+			catch ( Exception e ) when ( e is ArgumentException or IndexOutOfRangeException )
+			{
+				// Something past the end.
+				throw new InvalidDataException( $"{name}: the collision data points outside the file.", e );
+			}
+		}
+
+		void ReadNode( int index, int depth )
 		{
 			if ( depth > MaxDepth )
 				throw new InvalidDataException( "the collision tree doesn't end." );
@@ -138,6 +158,13 @@ public sealed class ModelCollision
 				}
 				return;
 			}
+			if ( Hulls is not null )
+			{
+				if ( type != ChildType.Hull )
+					throw new InvalidDataException( $"collision leaf type {(int)type} where a hull was expected." );
+				Hulls.Add( ReadCorners( o ) );
+				return;
+			}
 			if ( (contents & SolidContents) == 0 )
 				return;
 			switch ( type )
@@ -149,6 +176,15 @@ public sealed class ModelCollision
 				case ChildType.Hull: ReadHull( o ); break;
 				default: throw new InvalidDataException( $"unknown collision leaf type {(int)type}." );
 			}
+		}
+
+		float[] ReadCorners( int o )
+		{
+			var packing = ReadPacking( o + 4, o + 0x14 );
+			var corners = new float[_data[o] * 3];
+			for ( var i = 0; i < corners.Length; i += 3 )
+				(corners[i], corners[i + 1], corners[i + 2]) = Vertex( i / 3, packing );
+			return corners;
 		}
 
 		void ReadHull( int o )
